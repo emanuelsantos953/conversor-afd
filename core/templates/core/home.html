@@ -748,13 +748,45 @@
                 </button>
             </div>
 
-            <!-- Seção de Carregamento & Progresso -->
-            <div class="loading-section" id="loading-section">
-                <div class="progress-bar-container">
-                    <div class="progress-bar-fill" id="progress-bar-fill"></div>
+            <!-- Seção de Carregamento & Monitor de Progresso em Tempo Real -->
+            <div class="loading-section" id="loading-section" style="display: none; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 22px; margin-top: 20px;">
+                <!-- Cabeçalho com Porcentagem em Décimos -->
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                    <div style="font-size: 15px; font-weight: 700; color: #1e293b; display: flex; align-items: center; gap: 8px;">
+                        <span style="display: inline-block; width: 10px; height: 10px; background: #2563eb; border-radius: 50%; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.2);"></span>
+                        <span>Transmissão de Batidas para o SIP Fiorilli</span>
+                    </div>
+                    <div id="progress-percentage" style="font-size: 22px; font-weight: 800; color: #2563eb; font-variant-numeric: tabular-nums;">
+                        0.0%
+                    </div>
                 </div>
-                <div class="progress-status-text" id="progress-status-text">Iniciando processamento...</div>
-                <div class="progress-percentage" id="progress-percentage">0% concluído</div>
+
+                <!-- Barra de Progresso Exclusiva em Tempo Real -->
+                <div class="progress-bar-container" style="height: 14px; background: #e2e8f0; border-radius: 7px; overflow: hidden; margin-bottom: 12px; box-shadow: inset 0 1px 3px rgba(0,0,0,0.08);">
+                    <div class="progress-bar-fill" id="progress-bar-fill" style="width: 0%; height: 100%; background: linear-gradient(90deg, #2563eb, #3b82f6); border-radius: 7px; transition: width 0.15s ease-out;"></div>
+                </div>
+
+                <!-- Status Atual e Contador de Marcações -->
+                <div style="display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: #475569; margin-bottom: 16px; flex-wrap: wrap; gap: 6px;">
+                    <div id="progress-status-text" style="font-weight: 600; color: #334155; max-width: 70%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Iniciando leitura e validação do arquivo...</div>
+                    <div id="progress-counter-text" style="font-weight: 700; color: #0f172a;">Aguardando...</div>
+                </div>
+
+                <!-- Painel de Métricas em Tempo Real (Confronto de Batidas) -->
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px;">
+                    <div style="background: white; border: 1px solid #bbf7d0; border-radius: 8px; padding: 10px; text-align: center;">
+                        <div id="live-novas-enviadas" style="font-size: 18px; font-weight: 700; color: #16a34a;">0</div>
+                        <div style="font-size: 11px; color: #166534; font-weight: 600; margin-top: 2px;">Transmitidas ao SIP</div>
+                    </div>
+                    <div style="background: white; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; text-align: center;">
+                        <div id="live-ja-existentes" style="font-size: 18px; font-weight: 700; color: #64748b;">0</div>
+                        <div style="font-size: 11px; color: #475569; font-weight: 600; margin-top: 2px;">Já Existentes (Puladas)</div>
+                    </div>
+                    <div style="background: white; border: 1px solid #fde68a; border-radius: 8px; padding: 10px; text-align: center;">
+                        <div id="live-standby" style="font-size: 18px; font-weight: 700; color: #d97706;">0</div>
+                        <div style="font-size: 11px; color: #92400e; font-weight: 600; margin-top: 2px;">Standby / Inconsistentes</div>
+                    </div>
+                </div>
             </div>
         </div>
 
@@ -946,8 +978,8 @@
         }
     });
 
-    // INICIAR ENVIO COM BARRA DE PROGRESSO
-    function iniciarEnvioBatidas() {
+    // INICIAR ENVIO COM STREAMING EM TEMPO REAL E BARRA EXCLUSIVA
+    async function iniciarEnvioBatidas() {
         if (!arquivoSelecionado) {
             exibirErro('Selecione um arquivo de batidas antes de prosseguir.');
             return;
@@ -960,26 +992,18 @@
         const fill = document.getElementById('progress-bar-fill');
         const statusText = document.getElementById('progress-status-text');
         const percentText = document.getElementById('progress-percentage');
+        const counterText = document.getElementById('progress-counter-text');
+        const liveEnviadas = document.getElementById('live-novas-enviadas');
+        const liveExistentes = document.getElementById('live-ja-existentes');
+        const liveStandby = document.getElementById('live-standby');
 
-        // Simulação suave de estágios enquanto a requisição roda
-        let progresso = 10;
-        fill.style.width = '10%';
-        statusText.textContent = 'Lendo e validando estrutura do arquivo...';
-        percentText.textContent = '10% concluído';
-
-        const timer1 = setTimeout(() => {
-            progresso = 35;
-            fill.style.width = '35%';
-            statusText.textContent = 'Filtrando batidas dentro do período selecionado...';
-            percentText.textContent = '35% concluído';
-        }, 600);
-
-        const timer2 = setTimeout(() => {
-            progresso = 70;
-            fill.style.width = '70%';
-            statusText.textContent = 'Transmitindo registros para a API SIP Fiorilli...';
-            percentText.textContent = '70% concluído';
-        }, 1400);
+        fill.style.width = '0%';
+        percentText.textContent = '0.0%';
+        statusText.textContent = 'Enviando arquivo para o servidor...';
+        counterText.textContent = 'Aguardando...';
+        liveEnviadas.textContent = '0';
+        liveExistentes.textContent = '0';
+        liveStandby.textContent = '0';
 
         const formData = new FormData();
         formData.append('arquivo', arquivoSelecionado);
@@ -987,41 +1011,99 @@
         formData.append('data_fim', document.getElementById('data_fim').value);
         formData.append('csrfmiddlewaretoken', '{{ csrf_token }}');
 
-        fetch("{% url 'processar_envio_batidas' %}", {
-            method: 'POST',
-            body: formData
-        })
-        .then(async response => {
+        try {
+            const response = await fetch("{% url 'processar_envio_batidas' %}", {
+                method: 'POST',
+                body: formData
+            });
+
             if (!response.ok) {
                 if (response.status === 504) {
-                    throw new Error("O envio atingiu o tempo limite de resposta da requisição (HTTP 504), porém o processamento das batidas continua em execução no servidor. Verifique o menu 'Histórico de Lançamentos' em instantes para conferir a conclusão.");
+                    throw new Error("O envio atingiu o tempo limite de resposta da requisição (HTTP 504), porém o processamento das batidas continua em execução no servidor. Verifique o menu 'Histórico de Lançamentos' em instantes.");
                 }
                 const errText = await response.text();
                 throw new Error(`Erro do servidor (HTTP ${response.status}).`);
             }
-            return response.json();
-        })
-        .then(data => {
-            clearTimeout(timer1);
-            clearTimeout(timer2);
 
-            if (data.sucesso) {
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder('utf-8');
+            let buffer = '';
+            let resumoFinal = null;
+
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+
+                buffer += decoder.decode(value, { stream: true });
+                const lines = buffer.split('\n');
+                buffer = lines.pop(); // Deixa a linha incompleta para a próxima iteração
+
+                for (const line of lines) {
+                    const lineTrim = line.trim();
+                    if (!lineTrim) continue;
+
+                    try {
+                        const data = JSON.parse(lineTrim);
+                        if (data.tipo === 'iniciando') {
+                            statusText.textContent = `Arquivo validado: ${data.total} batida(s) no período selecionado.`;
+                            counterText.textContent = `0 de ${data.total}`;
+                        } else if (data.tipo === 'sincronizando_sip') {
+                            statusText.textContent = data.msg || 'Confrontando marcações prévias com o SIP Fiorilli...';
+                        } else if (data.tipo === 'progresso') {
+                            const pct = data.pct.toFixed(1);
+                            fill.style.width = pct + '%';
+                            percentText.textContent = pct + '%';
+                            counterText.textContent = `${data.atual} de ${data.total}`;
+                            
+                            let tagStatus = '';
+                            if (data.status === 'EXISTENTE') tagStatus = ' [Já existente - Pulada]';
+                            else if (data.status === 'STANDBY') tagStatus = ' [Inconsistência - Standby]';
+                            else if (data.status === 'IGNORADO') tagStatus = ' [Ignorada]';
+                            
+                            statusText.textContent = `${data.servidor} (${data.hora})${tagStatus}`;
+                            liveEnviadas.textContent = data.enviadas;
+                            liveExistentes.textContent = data.existentes;
+                            liveStandby.textContent = data.standby;
+                        } else if (data.tipo === 'concluido') {
+                            resumoFinal = data.resumo;
+                        } else if (data.tipo === 'erro') {
+                            throw new Error(data.erro);
+                        }
+                    } catch (e) {
+                        if (e.message && e.message.startsWith('Erro')) throw e;
+                        console.error("Erro ao interpretar chunk de progresso:", lineTrim, e);
+                    }
+                }
+            }
+
+            // Verifica resíduo final no buffer
+            if (buffer && buffer.trim()) {
+                try {
+                    const data = JSON.parse(buffer.trim());
+                    if (data.tipo === 'concluido') resumoFinal = data.resumo;
+                    else if (data.tipo === 'erro') throw new Error(data.erro);
+                } catch (e) {
+                    if (e.message && e.message.startsWith('Erro')) throw e;
+                }
+            }
+
+            if (resumoFinal) {
                 fill.style.width = '100%';
+                percentText.textContent = '100.0%';
                 statusText.textContent = '✅ Transmissão concluída com sucesso!';
-                percentText.textContent = '100% concluído';
-
+                
                 setTimeout(() => {
-                    // Preenche resumo
-                    document.getElementById('resumo-total-batidas').textContent = data.resumo.total_batidas_periodo;
-                    document.getElementById('resumo-enviadas-fiorilli').textContent = data.resumo.total_enviadas_sucesso;
-                    document.getElementById('resumo-total-servidores').textContent = data.resumo.total_servidores;
+                    // Preenche resumo oficial do Passo 3
+                    document.getElementById('resumo-total-batidas').textContent = resumoFinal.total_batidas_periodo;
+                    document.getElementById('resumo-enviadas-fiorilli').textContent = resumoFinal.total_enviadas_sucesso;
+                    document.getElementById('resumo-total-servidores').textContent = resumoFinal.total_servidores;
 
                     // Exibe card de já existentes se houver
                     const boxJaExist = document.getElementById('box-ja-existentes');
                     if (boxJaExist) {
-                        if (data.resumo.total_ja_existentes && data.resumo.total_ja_existentes > 0) {
+                        if (resumoFinal.total_ja_existentes && resumoFinal.total_ja_existentes > 0) {
                             boxJaExist.style.display = 'block';
-                            document.getElementById('resumo-ja-existentes').textContent = data.resumo.total_ja_existentes;
+                            document.getElementById('resumo-ja-existentes').textContent = resumoFinal.total_ja_existentes;
                         } else {
                             boxJaExist.style.display = 'none';
                         }
@@ -1029,11 +1111,13 @@
 
                     // Exibe alerta de inconsistência/standby se houver
                     const alertSb = document.getElementById('alerta-standby-container');
-                    if (data.resumo.total_standby && data.resumo.total_standby > 0) {
-                        alertSb.style.display = 'block';
-                        document.getElementById('standby-count-text').textContent = data.resumo.total_standby;
-                    } else {
-                        alertSb.style.display = 'none';
+                    if (alertSb) {
+                        if (resumoFinal.total_standby && resumoFinal.total_standby > 0) {
+                            alertSb.style.display = 'block';
+                            document.getElementById('standby-count-text').textContent = resumoFinal.total_standby;
+                        } else {
+                            alertSb.style.display = 'none';
+                        }
                     }
 
                     // Avança para o Passo 3
@@ -1043,20 +1127,16 @@
                     document.getElementById('tab-passo-2').classList.remove('active');
                     document.getElementById('tab-passo-2').classList.add('completed');
                     document.getElementById('tab-passo-3').classList.add('active');
-                }, 700);
+                }, 600);
             } else {
-                document.getElementById('loading-section').style.display = 'none';
-                document.getElementById('btn-envio-area').style.display = 'block';
-                exibirErro(data.erro || 'Ocorreu um erro durante o processamento das batidas.');
+                throw new Error('O processamento terminou sem gerar o resumo final.');
             }
-        })
-        .catch(err => {
-            clearTimeout(timer1);
-            clearTimeout(timer2);
+
+        } catch (err) {
             document.getElementById('loading-section').style.display = 'none';
             document.getElementById('btn-envio-area').style.display = 'block';
-            exibirErro('Falha de comunicação com o servidor: ' + err);
-        });
+            exibirErro('Falha de processamento das batidas: ' + (err.message || err));
+        }
     }
 
     function reiniciarEnvio() {

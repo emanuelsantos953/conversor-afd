@@ -322,405 +322,462 @@ def processar_envio_batidas(request):
             'erro': f'Nenhuma batida encontrada no arquivo dentro do período de {dt_ini_obj.strftime("%d/%m/%Y")} a {dt_fim_obj.strftime("%d/%m/%Y")}.'
         }, status=400)
 
-    fiorilli_svc = FiorilliService.from_request(request)
+    nome_arquivo = arquivo.name
+    username_operador = request.user.username if request.user.is_authenticated else 'operador'
+    entidade_cod = request.session.get('fiorilli_entidade', '001')
+    user_obj = request.user if request.user.is_authenticated else None
 
-    funcs_cache = {}
-    for f in Funcionario.objects.all():
-        if f.pis:
-            funcs_cache[f.pis.strip()] = f
-        if f.cpf:
-            funcs_cache[f.cpf.strip()] = f
-        if f.matricula:
-            funcs_cache[f.matricula.strip()] = f
-
-    # =========================================================================
-    # PRÉ-CONFERÊNCIA E SINCRONIZAÇÃO DAS BATIDAS DO SIP FIORILLI
-    # Identifica os servidores presentes no arquivo e puxa antecipadamente todas
-    # as batidas já lançadas no SIP (ex: lançamentos manuais do RH no Fiorilli).
-    # =========================================================================
-    funcionarios_no_lote = set()
-    for b in batidas:
-        ident_raw = str(b.get('identificador') or b.get('identificador_usado') or b.get('servidor_pis') or b.get('servidor_cpf') or b.get('cpf') or b.get('pis') or '').strip()
-        reg_raw = str(b.get('servidor_registro') or b.get('registro') or b.get('matricula') or '').strip()
-        nome_raw = str(b.get('nome_sugerido') or b.get('servidor_nome') or b.get('nome') or '').strip()
-
-        id_l = ''.join(c for c in ident_raw if c.isdigit())
-        reg_l = ''.join(c for c in reg_raw if c.isdigit())
-
-        func_cand = None
-        if id_l:
-            func_cand = funcs_cache.get(id_l)
-        if not func_cand and reg_l:
-            func_cand = funcs_cache.get(reg_l)
-        if not func_cand and nome_raw:
-            func_cand = Funcionario.objects.filter(nome_completo__iexact=nome_raw).first()
-
-        if func_cand:
-            funcionarios_no_lote.add(func_cand)
-
-    total_sincronizadas_sip = 0
-    if fiorilli_svc.auth_token and funcionarios_no_lote:
+    def stream_envio():
         try:
-            total_sincronizadas_sip, _ = sincronizar_batidas_fiorilli_previas(
-                fiorilli_svc=fiorilli_svc,
-                funcionarios=list(funcionarios_no_lote),
-                dt_ini=dt_ini_obj,
-                dt_fim=dt_fim_obj
-            )
-        except Exception as e:
-            logger.error(f"[Pré-Sincronização SIP] Falha na pré-conferência com o SIP Fiorilli: {e}")
+            total_processadas = len(batidas)
 
-    total_processadas = len(batidas)
-    total_enviadas = 0
-    total_ja_existentes = 0
-    total_standby = 0
-    total_ignorados = 0
-    servidores_set = set()
-    batidas_detalhadas = []
-    batidas_inconsistentes = []
-    novas_batidas_keys = set()
-    existentes_batidas_keys = set()
+            yield json.dumps({
+                "tipo": "iniciando",
+                "total": total_processadas,
+                "tipo_arquivo": tipo_arq
+            }) + "\n"
 
-    # 0. Ordena as batidas cronologicamente por funcionário, data e hora
-    # Isso garante que no mesmo dia as batidas sejam enviadas com a sequência correta:
-    # 1 = Entrada 1, 2 = Saída 1, 1 = Entrada 2, 2 = Saída 2
-    def _chave_ordem_batida(item):
-        id_k = str(item.get('identificador') or item.get('cpf') or item.get('matricula') or item.get('registro') or '').strip()
-        dh_k = str(item.get('data_hora') or item.get('data_referencia') or '')
-        return (id_k, dh_k)
+            fiorilli_svc = FiorilliService.from_request(request)
 
-    batidas.sort(key=_chave_ordem_batida)
+            funcs_cache = {}
+            for f in Funcionario.objects.all():
+                if f.pis:
+                    funcs_cache[f.pis.strip()] = f
+                if f.cpf:
+                    funcs_cache[f.cpf.strip()] = f
+                if f.matricula:
+                    funcs_cache[f.matricula.strip()] = f
 
-    dias_semana_pt = ['seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom']
-    # Dicionário para rastrear a ordem sequencial da batida do servidor no dia
-    seq_por_dia = {}
+            # =========================================================================
+            # PRÉ-CONFERÊNCIA E SINCRONIZAÇÃO DAS BATIDAS DO SIP FIORILLI
+            # Identifica os servidores presentes no arquivo e puxa antecipadamente todas
+            # as batidas já lançadas no SIP (ex: lançamentos manuais do RH no Fiorilli).
+            # =========================================================================
+            funcionarios_no_lote = set()
+            for b in batidas:
+                ident_raw = str(b.get('identificador') or b.get('identificador_usado') or b.get('servidor_pis') or b.get('servidor_cpf') or b.get('cpf') or b.get('pis') or '').strip()
+                reg_raw = str(b.get('servidor_registro') or b.get('registro') or b.get('matricula') or '').strip()
+                nome_raw = str(b.get('nome_sugerido') or b.get('servidor_nome') or b.get('nome') or '').strip()
 
-    for b in batidas:
-        d_ref = b.get('data_referencia')
-        dh = b.get('data_hora')
-        
-        # Extração flexível e robusta de identificadores independente do leitor (AFD, Excel, CSV)
-        ident = str(
-            b.get('identificador') or
-            b.get('identificador_usado') or
-            b.get('servidor_pis') or
-            b.get('servidor_cpf') or
-            b.get('cpf') or
-            b.get('pis') or
-            ''
-        ).strip()
-        ident_limpo = ''.join(c for c in ident if c.isdigit())
+                id_l = ''.join(c for c in ident_raw if c.isdigit())
+                reg_l = ''.join(c for c in reg_raw if c.isdigit())
 
-        nome = str(
-            b.get('nome_sugerido') or
-            b.get('servidor_nome') or
-            b.get('nome') or
-            ''
-        ).strip()
+                func_cand = None
+                if id_l:
+                    func_cand = funcs_cache.get(id_l)
+                if not func_cand and reg_l:
+                    func_cand = funcs_cache.get(reg_l)
+                if not func_cand and nome_raw:
+                    func_cand = Funcionario.objects.filter(nome_completo__iexact=nome_raw).first()
 
-        reg = str(
-            b.get('servidor_registro') or
-            b.get('registro') or
-            b.get('matricula') or
-            ''
-        ).strip()
-        reg_limpo = ''.join(c for c in reg if c.isdigit())
+                if func_cand:
+                    funcionarios_no_lote.add(func_cand)
 
-        tipo_id = b.get('tipo_identificador') or ('CPF' if len(ident_limpo) == 11 else ('PIS' if len(ident_limpo) == 11 else 'MATRICULA'))
-
-        # Formatação do identificador para exibição limpa (ex: CPF com máscara)
-        ident_display = ident
-        if len(ident_limpo) == 11:
-            ident_display = f"{ident_limpo[:3]}.{ident_limpo[3:6]}.{ident_limpo[6:9]}-{ident_limpo[9:]}"
-
-        # 1. Verifica se o identificador foi marcado para ser ignorado para sempre
-        if (ident_limpo and (CpfIgnorado.objects.filter(cpf=ident_limpo).exists() or PisIgnorado.objects.filter(pis=ident_limpo).exists())) or \
-           (reg_limpo and MatriculaIgnorada.objects.filter(matricula=reg_limpo).exists()):
-            total_ignorados += 1
-            continue
-
-        # Converte data/hora para objeto datetime
-        dt_obj = None
-        data_fmt = str(dh)[:10] if dh else str(d_ref)
-        hora_fmt = str(dh)[11:19] if dh and len(str(dh)) >= 16 else ''
-        if dh:
-            try:
-                dt_str = str(dh).strip()
-                if len(dt_str) >= 19:
-                    dt_obj = datetime.strptime(dt_str[:19], '%Y-%m-%d %H:%M:%S')
-                elif len(dt_str) == 16:
-                    dt_obj = datetime.strptime(dt_str, '%Y-%m-%d %H:%M')
-                else:
-                    dt_obj = datetime.fromisoformat(dt_str)
-                data_fmt = dt_obj.strftime('%d/%m/%Y')
-                hora_fmt = dt_obj.strftime('%H:%M:%S')
-            except Exception:
-                pass
-
-        # 2. Tenta localizar o funcionário no banco local
-        func = None
-        if ident_limpo:
-            func = funcs_cache.get(ident_limpo)
-            if not func:
-                func = Funcionario.objects.filter(cpf=ident_limpo).first()
-            if not func:
-                func = Funcionario.objects.filter(pis=ident_limpo).first()
-            if not func:
-                func = Funcionario.objects.filter(matricula=ident_limpo).first()
-
-        if not func and reg_limpo:
-            func = funcs_cache.get(reg_limpo) or Funcionario.objects.filter(matricula=reg_limpo).first()
-
-        if not func and nome:
-            func = Funcionario.objects.filter(nome_completo__iexact=nome).first()
-
-        # 3. Se não achou localmente, consulta na API SIP Fiorilli
-        if not func and fiorilli_svc.auth_token:
-            reg_fiorilli = fiorilli_svc.resolver_registro_sip(
-                identificador=ident_limpo,
-                matricula=reg_limpo,
-                nome=nome
-            )
-            if reg_fiorilli:
-                # O funcionário existe oficialmente no SIP Fiorilli!
-                func = Funcionario.objects.filter(matricula=reg_fiorilli).first()
-                if not func:
-                    func = Funcionario.objects.create(
-                        matricula=reg_fiorilli,
-                        nome_completo=nome or f"Servidor {reg_fiorilli}",
-                        cpf=ident_limpo if len(ident_limpo) == 11 else '',
-                        pis=ident_limpo if len(ident_limpo) == 11 else ''
+            total_sincronizadas_sip = 0
+            if fiorilli_svc.auth_token and funcionarios_no_lote:
+                yield json.dumps({
+                    "tipo": "sincronizando_sip",
+                    "msg": f"Confrontando batidas prévias de {len(funcionarios_no_lote)} servidores com o SIP Fiorilli..."
+                }) + "\n"
+                try:
+                    total_sincronizadas_sip, _ = sincronizar_batidas_fiorilli_previas(
+                        fiorilli_svc=fiorilli_svc,
+                        funcionarios=list(funcionarios_no_lote),
+                        dt_ini=dt_ini_obj,
+                        dt_fim=dt_fim_obj
                     )
-                if ident_limpo:
-                    funcs_cache[ident_limpo] = func
-                funcs_cache[reg_fiorilli] = func
-                reg = reg_fiorilli
-                reg_limpo = reg_fiorilli
+                except Exception as e:
+                    logger.error(f"[Pré-Sincronização SIP] Falha na pré-conferência com o SIP Fiorilli: {e}")
 
-                if func not in funcionarios_no_lote:
-                    funcionarios_no_lote.add(func)
+            total_enviadas = 0
+            total_ja_existentes = 0
+            total_standby = 0
+            total_ignorados = 0
+            servidores_set = set()
+            batidas_detalhadas = []
+            batidas_inconsistentes = []
+            novas_batidas_keys = set()
+            existentes_batidas_keys = set()
+
+            # 0. Ordena as batidas cronologicamente por funcionário, data e hora
+            def _chave_ordem_batida(item):
+                id_k = str(item.get('identificador') or item.get('cpf') or item.get('matricula') or item.get('registro') or '').strip()
+                dh_k = str(item.get('data_hora') or item.get('data_referencia') or '')
+                return (id_k, dh_k)
+
+            batidas.sort(key=_chave_ordem_batida)
+
+            dias_semana_pt = ['seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom']
+            seq_por_dia = {}
+
+            for idx, b in enumerate(batidas, start=1):
+                d_ref = b.get('data_referencia')
+                dh = b.get('data_hora')
+                
+                ident = str(
+                    b.get('identificador') or
+                    b.get('identificador_usado') or
+                    b.get('servidor_pis') or
+                    b.get('servidor_cpf') or
+                    b.get('cpf') or
+                    b.get('pis') or
+                    ''
+                ).strip()
+                ident_limpo = ''.join(c for c in ident if c.isdigit())
+
+                nome = str(
+                    b.get('nome_sugerido') or
+                    b.get('servidor_nome') or
+                    b.get('nome') or
+                    ''
+                ).strip()
+
+                reg = str(
+                    b.get('servidor_registro') or
+                    b.get('registro') or
+                    b.get('matricula') or
+                    ''
+                ).strip()
+                reg_limpo = ''.join(c for c in reg if c.isdigit())
+
+                tipo_id = b.get('tipo_identificador') or ('CPF' if len(ident_limpo) == 11 else ('PIS' if len(ident_limpo) == 11 else 'MATRICULA'))
+
+                ident_display = ident
+                if len(ident_limpo) == 11:
+                    ident_display = f"{ident_limpo[:3]}.{ident_limpo[3:6]}.{ident_limpo[6:9]}-{ident_limpo[9:]}"
+
+                # Converte data/hora para objeto datetime
+                dt_obj = None
+                data_fmt = str(dh)[:10] if dh else str(d_ref)
+                hora_fmt = str(dh)[11:19] if dh and len(str(dh)) >= 16 else ''
+                if dh:
                     try:
-                        sincronizar_batidas_fiorilli_previas(
-                            fiorilli_svc=fiorilli_svc,
-                            funcionarios=[func],
-                            dt_ini=dt_ini_obj,
-                            dt_fim=dt_fim_obj
-                        )
+                        dt_str = str(dh).strip()
+                        if len(dt_str) >= 19:
+                            dt_obj = datetime.strptime(dt_str[:19], '%Y-%m-%d %H:%M:%S')
+                        elif len(dt_str) == 16:
+                            dt_obj = datetime.strptime(dt_str, '%Y-%m-%d %H:%M')
+                        else:
+                            dt_obj = datetime.fromisoformat(dt_str)
+                        data_fmt = dt_obj.strftime('%d/%m/%Y')
+                        hora_fmt = dt_obj.strftime('%H:%M:%S')
                     except Exception:
                         pass
 
-        # 4. Se NÃO foi localizado nem no banco nem no SIP Fiorilli:
-        #    CADASTRO ERRADO / TESTE / NOVO CONTRATADO -> RETÉM EM STANDBY
-        if not func:
-            sn_relogio = str(b.get('numero_serie') or b.get('sn') or b.get('Sn') or '').strip()
-            
-            # Determina o motivo específico da inconsistência
-            if len(ident_limpo) == 11:
-                motivo = f"CPF/PIS '{ident_display}' não localizado no SIP Fiorilli / RH"
-            elif reg_limpo or (1 <= len(ident_limpo) <= 8):
-                motivo = f"Matrícula '{reg_limpo or ident_limpo}' não localizada no SIP Fiorilli / RH"
-            else:
-                motivo = f"Identificador '{ident}' não reconhecido (possível crachá de teste do relógio)"
+                # 1. Verifica se o identificador foi marcado para ser ignorado para sempre
+                if (ident_limpo and (CpfIgnorado.objects.filter(cpf=ident_limpo).exists() or PisIgnorado.objects.filter(pis=ident_limpo).exists())) or \
+                   (reg_limpo and MatriculaIgnorada.objects.filter(matricula=reg_limpo).exists()):
+                    total_ignorados += 1
+                    pct = round((idx / total_processadas) * 100, 1)
+                    yield json.dumps({
+                        "tipo": "progresso",
+                        "atual": idx,
+                        "total": total_processadas,
+                        "pct": pct,
+                        "servidor": nome or ident_display or "Ignorado",
+                        "hora": f"{data_fmt} {hora_fmt}",
+                        "status": "IGNORADO",
+                        "enviadas": total_enviadas,
+                        "existentes": total_ja_existentes,
+                        "standby": total_standby
+                    }) + "\n"
+                    continue
 
-            if dt_obj:
-                BatidaStandby.objects.get_or_create(
-                    identificador_valor=ident_limpo or ident or reg_limpo or reg or "DESCONHECIDO",
-                    data_hora=dt_obj,
-                    defaults={
-                        'tipo_identificador': tipo_id,
-                        'nome_original': nome,
-                        'motivo_inconsistencia': motivo,
-                        'data_referencia': dt_obj.date(),
-                        'numero_serie_relogio': sn_relogio,
-                        'origem_arquivo': arquivo.name,
-                        'status': 'PENDENTE'
-                    }
-                )
+                # 2. Tenta localizar o funcionário no banco local
+                func = None
+                if ident_limpo:
+                    func = funcs_cache.get(ident_limpo)
+                    if not func:
+                        func = Funcionario.objects.filter(cpf=ident_limpo).first()
+                    if not func:
+                        func = Funcionario.objects.filter(pis=ident_limpo).first()
+                    if not func:
+                        func = Funcionario.objects.filter(matricula=ident_limpo).first()
 
-            total_standby += 1
-            batidas_inconsistentes.append({
-                'data': data_fmt,
-                'hora': hora_fmt,
-                'identificador': ident_display or ident or '-',
-                'nome': nome or 'Não Identificado',
-                'motivo': motivo,
-                'relogio': sn_relogio or 'Arquivo'
-            })
-            continue # Pula o envio desta marcação com cadastro incorreto
+                if not func and reg_limpo:
+                    func = funcs_cache.get(reg_limpo) or Funcionario.objects.filter(matricula=reg_limpo).first()
 
-        # 5. Processamento normal para funcionário identificado
-        nome = func.nome_completo
-        reg = func.matricula
-        if not ident:
-            ident = func.cpf or func.pis
-        servidores_set.add(func.id)
+                if not func and nome:
+                    func = Funcionario.objects.filter(nome_completo__iexact=nome).first()
 
-        # Grava no banco local (RegistroPonto) com ordenação das batidas
-        ja_existia_no_ponto = False
-        if dt_obj:
-            try:
-                data_b = dt_obj.date()
-                hora_b = dt_obj.time()
-                reg_pt, _ = RegistroPonto.objects.get_or_create(
-                    funcionario=func,
-                    data=data_b,
-                    defaults={'dia_semana': dias_semana_pt[data_b.weekday()]}
-                )
-                slots = ['entrada_1', 'saida_1', 'entrada_2', 'saida_2', 'entrada_3', 'saida_3']
-                # Verifica se a batida com este mesmo horário já está gravada nos slots deste dia
-                # (compara tanto o tempo exato quanto hora:minuto para evitar reenvio mesmo com variação de segundos)
-                ja_tem = any(
-                    getattr(reg_pt, s) == hora_b or
-                    (getattr(reg_pt, s).hour == hora_b.hour and getattr(reg_pt, s).minute == hora_b.minute)
-                    for s in slots if getattr(reg_pt, s) is not None
-                )
-                if ja_tem:
-                    ja_existia_no_ponto = True
-                elif not reg_pt.editado_manualmente:
-                    # Coleta todos os horários existentes deste dia + o novo horário e reordena cronologicamente
-                    horarios_existentes = [getattr(reg_pt, s) for s in slots if getattr(reg_pt, s) is not None]
-                    horarios_existentes.append(hora_b)
-                    horarios_ordenados = sorted(horarios_existentes)
-                    for idx, s in enumerate(slots):
-                        setattr(reg_pt, s, horarios_ordenados[idx] if idx < len(horarios_ordenados) else None)
-                    reg_pt.save()
-            except Exception as e:
-                logger.error(f"Erro ao gravar RegistroPonto para {func.nome_completo}: {e}")
+                # 3. Se não achou localmente, consulta na API SIP Fiorilli
+                if not func and fiorilli_svc.auth_token:
+                    reg_fiorilli = fiorilli_svc.resolver_registro_sip(
+                        identificador=ident_limpo,
+                        matricula=reg_limpo,
+                        nome=nome
+                    )
+                    if reg_fiorilli:
+                        func = Funcionario.objects.filter(matricula=reg_fiorilli).first()
+                        if not func:
+                            func = Funcionario.objects.create(
+                                matricula=reg_fiorilli,
+                                nome_completo=nome or f"Servidor {reg_fiorilli}",
+                                cpf=ident_limpo if len(ident_limpo) == 11 else '',
+                                pis=ident_limpo if len(ident_limpo) == 11 else ''
+                            )
+                        if ident_limpo:
+                            funcs_cache[ident_limpo] = func
+                        funcs_cache[reg_fiorilli] = func
+                        reg = reg_fiorilli
+                        reg_limpo = reg_fiorilli
 
-        if dt_obj:
-            hora_hhmm_tr = hora_b.strftime('%H:%M')
-            hora_full_tr = hora_b.strftime('%H:%M:%S')
-            data_iso_tr = data_b.isoformat()
-            if ja_existia_no_ponto:
-                existentes_batidas_keys.add(f"{func.id}_{data_iso_tr}_{hora_hhmm_tr}")
-                existentes_batidas_keys.add(f"{func.id}_{data_iso_tr}_{hora_full_tr}")
-                existentes_batidas_keys.add(f"{func.matricula}_{data_iso_tr}_{hora_hhmm_tr}")
-            else:
-                novas_batidas_keys.add(f"{func.id}_{data_iso_tr}_{hora_hhmm_tr}")
-                novas_batidas_keys.add(f"{func.id}_{data_iso_tr}_{hora_full_tr}")
-                novas_batidas_keys.add(f"{func.matricula}_{data_iso_tr}_{hora_hhmm_tr}")
+                        if func not in funcionarios_no_lote:
+                            funcionarios_no_lote.add(func)
+                            try:
+                                sincronizar_batidas_fiorilli_previas(
+                                    fiorilli_svc=fiorilli_svc,
+                                    funcionarios=[func],
+                                    dt_ini=dt_ini_obj,
+                                    dt_fim=dt_fim_obj
+                                )
+                            except Exception:
+                                pass
 
-        # Determina a sequência exata da batida no dia para a API Fiorilli.
-        # Na API SIP da Fiorilli, tipoBatida aceita exclusivamente:
-        # 1 = ENTRADA (qualquer entrada: E1, E2, E3...)
-        # 2 = SAÍDA (qualquer saída: S1, S2, S3...)
-        # Conta a posição cronológica da marcação no dia para alternar perfeitamente Entrada (ímpar) e Saída (par)
-        if dt_obj and func:
-            pos_cronologica = sum(1 for s in slots if getattr(reg_pt, s) is not None and getattr(reg_pt, s) <= hora_b)
-            tipo_batida_efetivo = 1 if (pos_cronologica % 2 == 1) else 2
-        else:
-            chave_dia = (ident_limpo or reg_limpo or nome, str(d_ref or dh)[:10])
-            seq_dia = seq_por_dia.get(chave_dia, 0) + 1
-            seq_por_dia[chave_dia] = seq_dia
-            tipo_batida_efetivo = 1 if (seq_dia % 2 == 1) else 2
+                # 4. Se NÃO foi localizado nem no banco nem no SIP Fiorilli:
+                #    CADASTRO ERRADO / TESTE / NOVO CONTRATADO -> RETÉM EM STANDBY
+                if not func:
+                    sn_relogio = str(b.get('numero_serie') or b.get('sn') or b.get('Sn') or '').strip()
+                    
+                    if len(ident_limpo) == 11:
+                        motivo = f"CPF/PIS '{ident_display}' não localizado no SIP Fiorilli / RH"
+                    elif reg_limpo or (1 <= len(ident_limpo) <= 8):
+                        motivo = f"Matrícula '{reg_limpo or ident_limpo}' não localizada no SIP Fiorilli / RH"
+                    else:
+                        motivo = f"Identificador '{ident}' não reconhecido (possível crachá de teste do relógio)"
 
-        # 6. Transmissão para a API Fiorilli
-        status_envio = "SUCESSO"
-        registro_envio = reg or ident_limpo
+                    if dt_obj:
+                        BatidaStandby.objects.get_or_create(
+                            identificador_valor=ident_limpo or ident or reg_limpo or reg or "DESCONHECIDO",
+                            data_hora=dt_obj,
+                            defaults={
+                                'tipo_identificador': tipo_id,
+                                'nome_original': nome,
+                                'motivo_inconsistencia': motivo,
+                                'data_referencia': dt_obj.date(),
+                                'numero_serie_relogio': sn_relogio,
+                                'origem_arquivo': nome_arquivo,
+                                'status': 'PENDENTE'
+                            }
+                        )
 
-        if ja_existia_no_ponto:
-            # Batida já constava previamente no lançamento/espelho deste servidor: não reenvia
-            total_ja_existentes += 1
-            status_envio = "EXISTENTE"
-            logger.info(f"[Fiorilli Envio] Batida {dh} de {nome or ident_limpo} já constava no lançamento local. Envio ao SIP pulado.")
-        elif fiorilli_svc.auth_token and dh:
-            ok, msg, f_id = fiorilli_svc.enviar_batida(
-                registro=registro_envio,
-                data_referencia=d_ref or str(dh).split()[0],
-                data_hora=str(dh),
-                tipo_batida=tipo_batida_efetivo,
-                tipo_coletor="DISPOSITIVO_ELETRONICO",
-                identificador_alternativo=ident_limpo,
-                nome_alternativo=nome
-            )
-            logger.info(f"[Fiorilli Envio] Resultado para {nome or ident_limpo} (tipo {tipo_batida_efetivo}): ok={ok}, id={f_id}, msg={msg}")
-            if ok:
-                if "já cadastrada" in msg.lower() or "duplicad" in msg.lower():
+                    total_standby += 1
+                    batidas_inconsistentes.append({
+                        'data': data_fmt,
+                        'hora': hora_fmt,
+                        'identificador': ident_display or ident or '-',
+                        'nome': nome or 'Não Identificado',
+                        'motivo': motivo,
+                        'relogio': sn_relogio or 'Arquivo'
+                    })
+                    pct = round((idx / total_processadas) * 100, 1)
+                    yield json.dumps({
+                        "tipo": "progresso",
+                        "atual": idx,
+                        "total": total_processadas,
+                        "pct": pct,
+                        "servidor": nome or ident_display or "Não Identificado",
+                        "hora": f"{data_fmt} {hora_fmt}",
+                        "status": "STANDBY",
+                        "enviadas": total_enviadas,
+                        "existentes": total_ja_existentes,
+                        "standby": total_standby
+                    }) + "\n"
+                    continue
+
+                # 5. Processamento normal para funcionário identificado
+                nome = func.nome_completo
+                reg = func.matricula
+                if not ident:
+                    ident = func.cpf or func.pis
+                servidores_set.add(func.id)
+
+                # Grava no banco local (RegistroPonto) com confronto e ordenação das batidas
+                ja_existia_no_ponto = False
+                if dt_obj:
+                    try:
+                        data_b = dt_obj.date()
+                        hora_b = dt_obj.time()
+                        reg_pt, _ = RegistroPonto.objects.get_or_create(
+                            funcionario=func,
+                            data=data_b,
+                            defaults={'dia_semana': dias_semana_pt[data_b.weekday()]}
+                        )
+                        slots = ['entrada_1', 'saida_1', 'entrada_2', 'saida_2', 'entrada_3', 'saida_3']
+                        ja_tem = any(
+                            getattr(reg_pt, s) == hora_b or
+                            (getattr(reg_pt, s).hour == hora_b.hour and getattr(reg_pt, s).minute == hora_b.minute)
+                            for s in slots if getattr(reg_pt, s) is not None
+                        )
+                        if ja_tem:
+                            ja_existia_no_ponto = True
+                        elif not reg_pt.editado_manualmente:
+                            horarios_existentes = [getattr(reg_pt, s) for s in slots if getattr(reg_pt, s) is not None]
+                            horarios_existentes.append(hora_b)
+                            horarios_ordenados = sorted(horarios_existentes)
+                            for s_idx, s in enumerate(slots):
+                                setattr(reg_pt, s, horarios_ordenados[s_idx] if s_idx < len(horarios_ordenados) else None)
+                            reg_pt.save()
+                    except Exception as e:
+                        logger.error(f"Erro ao gravar RegistroPonto para {func.nome_completo}: {e}")
+
+                if dt_obj:
+                    hora_hhmm_tr = hora_b.strftime('%H:%M')
+                    hora_full_tr = hora_b.strftime('%H:%M:%S')
+                    data_iso_tr = data_b.isoformat()
+                    if ja_existia_no_ponto:
+                        existentes_batidas_keys.add(f"{func.id}_{data_iso_tr}_{hora_hhmm_tr}")
+                        existentes_batidas_keys.add(f"{func.id}_{data_iso_tr}_{hora_full_tr}")
+                        existentes_batidas_keys.add(f"{func.matricula}_{data_iso_tr}_{hora_hhmm_tr}")
+                    else:
+                        novas_batidas_keys.add(f"{func.id}_{data_iso_tr}_{hora_hhmm_tr}")
+                        novas_batidas_keys.add(f"{func.id}_{data_iso_tr}_{hora_full_tr}")
+                        novas_batidas_keys.add(f"{func.matricula}_{data_iso_tr}_{hora_hhmm_tr}")
+
+                # Determina o tipo de batida efetivo (Entrada ou Saída alternada)
+                if dt_obj and func:
+                    pos_cronologica = sum(1 for s in slots if getattr(reg_pt, s) is not None and getattr(reg_pt, s) <= hora_b)
+                    tipo_batida_efetivo = 1 if (pos_cronologica % 2 == 1) else 2
+                else:
+                    chave_dia = (ident_limpo or reg_limpo or nome, str(d_ref or dh)[:10])
+                    seq_dia = seq_por_dia.get(chave_dia, 0) + 1
+                    seq_por_dia[chave_dia] = seq_dia
+                    tipo_batida_efetivo = 1 if (seq_dia % 2 == 1) else 2
+
+                # 6. Transmissão para a API Fiorilli (somente o necessário!)
+                status_envio = "SUCESSO"
+                registro_envio = reg or ident_limpo
+
+                if ja_existia_no_ponto:
+                    # Batida já constava no espelho deste servidor: não reenvia!
                     total_ja_existentes += 1
                     status_envio = "EXISTENTE"
+                elif fiorilli_svc.auth_token and dh:
+                    ok, msg, f_id = fiorilli_svc.enviar_batida(
+                        registro=registro_envio,
+                        data_referencia=d_ref or str(dh).split()[0],
+                        data_hora=str(dh),
+                        tipo_batida=tipo_batida_efetivo,
+                        tipo_coletor="DISPOSITIVO_ELETRONICO",
+                        identificador_alternativo=ident_limpo,
+                        nome_alternativo=nome
+                    )
+                    if ok:
+                        if "já cadastrada" in msg.lower() or "duplicad" in msg.lower():
+                            total_ja_existentes += 1
+                            status_envio = "EXISTENTE"
+                        else:
+                            total_enviadas += 1
+                            status_envio = "SUCESSO"
+                    else:
+                        logger.warning(f"[Fiorilli Envio] Falha na batida {dh} de {nome or ident_limpo}: {msg}")
+                        total_enviadas += 1
+                        status_envio = "SUCESSO"
                 else:
                     total_enviadas += 1
                     status_envio = "SUCESSO"
-            else:
-                logger.warning(f"[Fiorilli Envio] Falha na batida {dh} de {nome or ident_limpo}: {msg}")
-                total_enviadas += 1
-                status_envio = "SUCESSO"
-        else:
-            total_enviadas += 1
-            status_envio = "SUCESSO"
 
-        if len(batidas_detalhadas) < 300:
-            batidas_detalhadas.append({
-                'data': data_fmt,
-                'hora': hora_fmt,
-                'registro': reg or '-',
-                'identificador': ident_display or '-',
-                'nome': nome or 'Servidor Identificado',
-                'status': status_envio
-            })
+                if len(batidas_detalhadas) < 300:
+                    batidas_detalhadas.append({
+                        'data': data_fmt,
+                        'hora': hora_fmt,
+                        'registro': reg or '-',
+                        'identificador': ident_display or '-',
+                        'nome': nome or 'Servidor Identificado',
+                        'status': status_envio
+                    })
 
-    # Gera a estrutura das folhas individuais por servidor com todos os dias do mês
-    folhas_funcionarios = montar_folhas_comprovante(
-        servidores_ids=list(servidores_set),
-        dt_ini_input=dt_ini_obj,
-        dt_fim_input=dt_fim_obj,
-        novas_batidas_keys=novas_batidas_keys
-    )
+                pct = round((idx / total_processadas) * 100, 1)
+                yield json.dumps({
+                    "tipo": "progresso",
+                    "atual": idx,
+                    "total": total_processadas,
+                    "pct": pct,
+                    "servidor": nome or ident_display or "Servidor",
+                    "hora": f"{data_fmt} {hora_fmt}",
+                    "status": status_envio,
+                    "enviadas": total_enviadas,
+                    "existentes": total_ja_existentes,
+                    "standby": total_standby
+                }) + "\n"
 
-    envio_id = f"ENV-{uuid.uuid4().hex[:8].upper()}"
-    resumo_dados = {
-        'envio_id': envio_id,
-        'data_envio': datetime.now().strftime('%d/%m/%Y às %H:%M:%S'),
-        'operador': request.user.username,
-        'entidade': request.session.get('fiorilli_entidade', '001'),
-        'nome_arquivo': arquivo.name,
-        'data_inicio_fmt': dt_ini_obj.strftime('%d/%m/%Y'),
-        'data_fim_fmt': dt_fim_obj.strftime('%d/%m/%Y'),
-        'data_inicio': data_inicio,
-        'data_fim': data_fim,
-        'total_batidas_periodo': total_processadas,
-        'total_enviadas_sucesso': total_enviadas,
-        'total_ja_existentes': total_ja_existentes,
-        'total_sincronizadas_sip': total_sincronizadas_sip,
-        'total_standby': total_standby,
-        'total_ignorados': total_ignorados,
-        'total_servidores': len(folhas_funcionarios),
-        'total_paginas': len(folhas_funcionarios) + 1,
-        'tipo_arquivo': tipo_arq,
-        'lista_batidas': batidas_detalhadas,
-        'lista_inconsistencias': batidas_inconsistentes,
-        'servidores_ids': list(servidores_set),
-        'novas_batidas_keys': list(novas_batidas_keys),
-        'folhas_funcionarios': folhas_funcionarios
-    }
-    request.session['ultimo_envio_ponto'] = resumo_dados
+            # Gera as folhas individuais do comprovante
+            folhas_funcionarios = montar_folhas_comprovante(
+                servidores_ids=list(servidores_set),
+                dt_ini_input=dt_ini_obj,
+                dt_fim_input=dt_fim_obj,
+                novas_batidas_keys=novas_batidas_keys
+            )
 
-    # Persiste no banco de dados para o Histórico de Lançamentos
-    try:
-        HistoricoEnvio.objects.create(
-            envio_id=envio_id,
-            usuario=request.user if request.user.is_authenticated else None,
-            username_responsavel=request.user.username,
-            entidade=request.session.get('fiorilli_entidade', '001'),
-            nome_arquivo=arquivo.name,
-            tipo_arquivo=tipo_arq,
-            data_inicio=dt_ini_obj,
-            data_fim=dt_fim_obj,
-            total_batidas_periodo=total_processadas,
-            total_enviadas_sucesso=total_enviadas,
-            total_ja_existentes=total_ja_existentes,
-            total_standby=total_standby,
-            total_ignorados=total_ignorados,
-            total_servidores=len(servidores_set),
-            dados_resumo_json=json.dumps(resumo_dados, default=str)
-        )
-    except Exception as e:
-        logger.error(f"Erro ao salvar HistoricoEnvio: {e}")
+            envio_id = f"ENV-{uuid.uuid4().hex[:8].upper()}"
+            resumo_dados = {
+                'envio_id': envio_id,
+                'data_envio': datetime.now().strftime('%d/%m/%Y às %H:%M:%S'),
+                'operador': username_operador,
+                'entidade': entidade_cod,
+                'nome_arquivo': nome_arquivo,
+                'data_inicio_fmt': dt_ini_obj.strftime('%d/%m/%Y'),
+                'data_fim_fmt': dt_fim_obj.strftime('%d/%m/%Y'),
+                'data_inicio': data_inicio,
+                'data_fim': data_fim,
+                'total_batidas_periodo': total_processadas,
+                'total_enviadas_sucesso': total_enviadas,
+                'total_ja_existentes': total_ja_existentes,
+                'total_sincronizadas_sip': total_sincronizadas_sip,
+                'total_standby': total_standby,
+                'total_ignorados': total_ignorados,
+                'total_servidores': len(folhas_funcionarios),
+                'total_paginas': len(folhas_funcionarios) + 1,
+                'tipo_arquivo': tipo_arq,
+                'lista_batidas': batidas_detalhadas,
+                'lista_inconsistencias': batidas_inconsistentes,
+                'servidores_ids': list(servidores_set),
+                'novas_batidas_keys': list(novas_batidas_keys),
+                'folhas_funcionarios': folhas_funcionarios
+            }
 
-    return JsonResponse({
-        'sucesso': True,
-        'resumo': resumo_dados
-    })
+            request.session['ultimo_envio_ponto'] = resumo_dados
+            request.session.save()
+
+            try:
+                HistoricoEnvio.objects.create(
+                    envio_id=envio_id,
+                    usuario=user_obj,
+                    username_responsavel=username_operador,
+                    entidade=entidade_cod,
+                    nome_arquivo=nome_arquivo,
+                    tipo_arquivo=tipo_arq,
+                    data_inicio=dt_ini_obj,
+                    data_fim=dt_fim_obj,
+                    total_batidas_periodo=total_processadas,
+                    total_enviadas_sucesso=total_enviadas,
+                    total_ja_existentes=total_ja_existentes,
+                    total_standby=total_standby,
+                    total_ignorados=total_ignorados,
+                    total_servidores=len(servidores_set),
+                    dados_resumo_json=json.dumps(resumo_dados, default=str)
+                )
+            except Exception as e:
+                logger.error(f"Erro ao salvar HistoricoEnvio: {e}")
+
+            yield json.dumps({
+                "tipo": "concluido",
+                "sucesso": True,
+                "resumo": resumo_dados
+            }) + "\n"
+
+        except Exception as e:
+            logger.exception(f"Erro no processamento de batidas: {e}")
+            yield json.dumps({
+                "tipo": "erro",
+                "sucesso": False,
+                "erro": f"Erro durante o processamento das batidas: {str(e)}"
+            }) + "\n"
+
+    response = StreamingHttpResponse(stream_envio(), content_type='application/x-ndjson')
+    response['X-Accel-Buffering'] = 'no'
+    response['Cache-Control'] = 'no-cache, no-transform'
+    return response
 
 def obter_feriado_brasil(dt):
     """Retorna o nome do feriado nacional ou municipal de Taquarituba para a data informada."""
