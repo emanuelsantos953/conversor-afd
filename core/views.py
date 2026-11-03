@@ -12,6 +12,7 @@ from django.core.exceptions import ValidationError
 from django.contrib import messages
 from django.http import StreamingHttpResponse, JsonResponse, HttpResponse
 from django.shortcuts import render, redirect, get_object_or_404
+from django.utils import timezone
 from .forms import FuncionarioForm
 from .models import Funcionario, RegistroPonto, PisIgnorado, MatriculaIgnorada, CpfIgnorado, Grupo, LogRelogio, BatidaStandby, HistoricoEnvio
 from .fiorilli_service import FiorilliService
@@ -137,7 +138,7 @@ def home(request):
 
     total_standby_pendentes = BatidaStandby.objects.filter(status='PENDENTE').count()
 
-    return render(request, 'core/home.html', {
+    response = render(request, 'core/home.html', {
         'data_inicio_padrao': data_inicio_padrao,
         'data_fim_padrao': data_fim_padrao,
         'data_inicio_fmt': dt_ini_obj.strftime('%d/%m/%Y'),
@@ -145,8 +146,12 @@ def home(request):
         'pode_acessar_conversor': pode_acessar_conversor,
         'total_standby_pendentes': total_standby_pendentes,
     })
+    response['Cache-Control'] = 'no-cache, no-store, must-revalidate, max-age=0'
+    response['Pragma'] = 'no-cache'
+    response['Expires'] = '0'
+    return response
 
-def sincronizar_batidas_fiorilli_previas(fiorilli_svc, funcionarios, dt_ini=None, dt_fim=None, max_workers=6):
+def sincronizar_batidas_fiorilli_previas(fiorilli_svc, funcionarios, dt_ini=None, dt_fim=None, max_workers=6, callback_progresso=None):
     """
     Consulta em paralelo na API SIP Fiorilli as batidas existentes para os funcionários
     do lote dentro do período selecionado (ex: lançadas manualmente pelo RH no Fiorilli)
@@ -162,6 +167,8 @@ def sincronizar_batidas_fiorilli_previas(fiorilli_svc, funcionarios, dt_ini=None
 
     total_batidas_sip = 0
     novas_importadas = 0
+    total_funcs = len(funcionarios)
+    funcs_concluidos = 0
 
     def _consultar_servidor(func):
         reg = func.matricula
@@ -177,11 +184,18 @@ def sincronizar_batidas_fiorilli_previas(fiorilli_svc, funcionarios, dt_ini=None
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_map = {executor.submit(_consultar_servidor, func): func for func in funcionarios}
         for future in concurrent.futures.as_completed(future_map):
+            funcs_concluidos += 1
             try:
                 func, ok, batidas_sip = future.result()
             except Exception as e:
                 logger.error(f"[Sincronização SIP] Erro na consulta do servidor: {e}")
                 continue
+
+            if callback_progresso:
+                try:
+                    callback_progresso(funcs_concluidos, total_funcs, func.nome_completo)
+                except Exception:
+                    pass
 
             if not ok or not batidas_sip:
                 continue
@@ -291,6 +305,10 @@ def processar_envio_batidas(request):
     import os
     import tempfile
     import uuid
+    import queue
+    import threading
+    import asyncio
+    from django.db import connection
     from .parsers import parse_ponto_file
     from .fiorilli_service import FiorilliService
 
@@ -300,44 +318,52 @@ def processar_envio_batidas(request):
             tmp.write(chunk)
         temp_path = tmp.name
 
-    try:
-        batidas, tipo_arq, id_type = parse_ponto_file(temp_path, data_inicio=data_inicio, data_fim=data_fim)
-    except Exception as e:
-        logger.error(f"Erro ao processar arquivo de ponto: {e}")
-        try:
-            os.remove(temp_path)
-        except Exception:
-            pass
-        return JsonResponse({'sucesso': False, 'erro': f'Falha ao ler o arquivo: {str(e)}'}, status=400)
-    finally:
-        try:
-            if os.path.exists(temp_path):
-                os.remove(temp_path)
-        except Exception:
-            pass
-
-    if not batidas:
-        return JsonResponse({
-            'sucesso': False,
-            'erro': f'Nenhuma batida encontrada no arquivo dentro do período de {dt_ini_obj.strftime("%d/%m/%Y")} a {dt_fim_obj.strftime("%d/%m/%Y")}.'
-        }, status=400)
-
     nome_arquivo = arquivo.name
     username_operador = request.user.username if request.user.is_authenticated else 'operador'
     entidade_cod = request.session.get('fiorilli_entidade', '001')
     user_obj = request.user if request.user.is_authenticated else None
+    fiorilli_svc = FiorilliService.from_request(request)
+    session_data = request.session
 
-    def stream_envio():
+    q = queue.Queue()
+
+    def worker_thread():
         try:
+            # 1. Notifica imediatamente que a conexão está ativa e a leitura começou
+            q.put(json.dumps({
+                "tipo": "iniciando",
+                "msg": f"Arquivo '{nome_arquivo}' recebido. Lendo e filtrando batidas do período..."
+            }) + "\n")
+
+            # 2. Leitura do arquivo (parse)
+            try:
+                batidas, tipo_arq, id_type = parse_ponto_file(temp_path, data_inicio=data_inicio, data_fim=data_fim)
+            except Exception as e:
+                logger.error(f"Erro ao processar arquivo de ponto: {e}")
+                q.put(json.dumps({
+                    "tipo": "erro",
+                    "sucesso": False,
+                    "erro": f"Falha ao ler o arquivo: {str(e)}"
+                }) + "\n")
+                return
+
+            if not batidas:
+                q.put(json.dumps({
+                    "tipo": "erro",
+                    "sucesso": False,
+                    "erro": f'Nenhuma batida encontrada no arquivo dentro do período de {dt_ini_obj.strftime("%d/%m/%Y")} a {dt_fim_obj.strftime("%d/%m/%Y")}.'
+                }) + "\n")
+                return
+
             total_processadas = len(batidas)
 
-            yield json.dumps({
-                "tipo": "iniciando",
+            # Notifica que a leitura foi concluída com sucesso
+            q.put(json.dumps({
+                "tipo": "arquivo_lido",
                 "total": total_processadas,
-                "tipo_arquivo": tipo_arq
-            }) + "\n"
-
-            fiorilli_svc = FiorilliService.from_request(request)
+                "tipo_arquivo": tipo_arq,
+                "msg": f"{total_processadas} batidas encontradas no período de {dt_ini_obj.strftime('%d/%m/%Y')} a {dt_fim_obj.strftime('%d/%m/%Y')}."
+            }) + "\n")
 
             funcs_cache = {}
             for f in Funcionario.objects.all():
@@ -375,16 +401,29 @@ def processar_envio_batidas(request):
 
             total_sincronizadas_sip = 0
             if fiorilli_svc.auth_token and funcionarios_no_lote:
-                yield json.dumps({
+                tot_funcs = len(funcionarios_no_lote)
+                q.put(json.dumps({
                     "tipo": "sincronizando_sip",
-                    "msg": f"Confrontando batidas prévias de {len(funcionarios_no_lote)} servidores com o SIP Fiorilli..."
-                }) + "\n"
+                    "atual": 0,
+                    "total": tot_funcs,
+                    "msg": f"Confrontando batidas prévias de {tot_funcs} servidores com o SIP Fiorilli..."
+                }) + "\n")
+
+                def _sip_progresso_cb(done, tot, nome_f):
+                    q.put(json.dumps({
+                        "tipo": "sincronizando_sip",
+                        "atual": done,
+                        "total": tot,
+                        "msg": f"Confrontando com SIP Fiorilli ({done}/{tot}): {nome_f}"
+                    }) + "\n")
+
                 try:
                     total_sincronizadas_sip, _ = sincronizar_batidas_fiorilli_previas(
                         fiorilli_svc=fiorilli_svc,
                         funcionarios=list(funcionarios_no_lote),
                         dt_ini=dt_ini_obj,
-                        dt_fim=dt_fim_obj
+                        dt_fim=dt_fim_obj,
+                        callback_progresso=_sip_progresso_cb
                     )
                 except Exception as e:
                     logger.error(f"[Pré-Sincronização SIP] Falha na pré-conferência com o SIP Fiorilli: {e}")
@@ -469,7 +508,7 @@ def processar_envio_batidas(request):
                    (reg_limpo and MatriculaIgnorada.objects.filter(matricula=reg_limpo).exists()):
                     total_ignorados += 1
                     pct = round((idx / total_processadas) * 100, 1)
-                    yield json.dumps({
+                    q.put(json.dumps({
                         "tipo": "progresso",
                         "atual": idx,
                         "total": total_processadas,
@@ -480,7 +519,7 @@ def processar_envio_batidas(request):
                         "enviadas": total_enviadas,
                         "existentes": total_ja_existentes,
                         "standby": total_standby
-                    }) + "\n"
+                    }) + "\n")
                     continue
 
                 # 2. Tenta localizar o funcionário no banco local
@@ -534,8 +573,7 @@ def processar_envio_batidas(request):
                             except Exception:
                                 pass
 
-                # 4. Se NÃO foi localizado nem no banco nem no SIP Fiorilli:
-                #    CADASTRO ERRADO / TESTE / NOVO CONTRATADO -> RETÉM EM STANDBY
+                # 4. Standby se não localizado
                 if not func:
                     sn_relogio = str(b.get('numero_serie') or b.get('sn') or b.get('Sn') or '').strip()
                     
@@ -571,7 +609,7 @@ def processar_envio_batidas(request):
                         'relogio': sn_relogio or 'Arquivo'
                     })
                     pct = round((idx / total_processadas) * 100, 1)
-                    yield json.dumps({
+                    q.put(json.dumps({
                         "tipo": "progresso",
                         "atual": idx,
                         "total": total_processadas,
@@ -582,7 +620,7 @@ def processar_envio_batidas(request):
                         "enviadas": total_enviadas,
                         "existentes": total_ja_existentes,
                         "standby": total_standby
-                    }) + "\n"
+                    }) + "\n")
                     continue
 
                 # 5. Processamento normal para funcionário identificado
@@ -688,7 +726,7 @@ def processar_envio_batidas(request):
                     })
 
                 pct = round((idx / total_processadas) * 100, 1)
-                yield json.dumps({
+                q.put(json.dumps({
                     "tipo": "progresso",
                     "atual": idx,
                     "total": total_processadas,
@@ -699,7 +737,7 @@ def processar_envio_batidas(request):
                     "enviadas": total_enviadas,
                     "existentes": total_ja_existentes,
                     "standby": total_standby
-                }) + "\n"
+                }) + "\n")
 
             # Gera as folhas individuais do comprovante
             folhas_funcionarios = montar_folhas_comprovante(
@@ -736,8 +774,8 @@ def processar_envio_batidas(request):
                 'folhas_funcionarios': folhas_funcionarios
             }
 
-            request.session['ultimo_envio_ponto'] = resumo_dados
-            request.session.save()
+            session_data['ultimo_envio_ponto'] = resumo_dados
+            session_data.save()
 
             try:
                 HistoricoEnvio.objects.create(
@@ -760,23 +798,50 @@ def processar_envio_batidas(request):
             except Exception as e:
                 logger.error(f"Erro ao salvar HistoricoEnvio: {e}")
 
-            yield json.dumps({
+            q.put(json.dumps({
                 "tipo": "concluido",
                 "sucesso": True,
                 "resumo": resumo_dados
-            }) + "\n"
+            }) + "\n")
 
         except Exception as e:
             logger.exception(f"Erro no processamento de batidas: {e}")
-            yield json.dumps({
+            q.put(json.dumps({
                 "tipo": "erro",
                 "sucesso": False,
                 "erro": f"Erro durante o processamento das batidas: {str(e)}"
-            }) + "\n"
+            }) + "\n")
+        finally:
+            try:
+                if os.path.exists(temp_path):
+                    os.remove(temp_path)
+            except Exception:
+                pass
+            try:
+                connection.close()
+            except Exception:
+                pass
+            q.put(None)
 
-    response = StreamingHttpResponse(stream_envio(), content_type='application/x-ndjson')
+    # Inicia a thread de trabalho em segundo plano
+    worker = threading.Thread(target=worker_thread, daemon=True)
+    worker.start()
+
+    async def async_stream():
+        while True:
+            try:
+                item = q.get_nowait()
+            except queue.Empty:
+                await asyncio.sleep(0.02)
+                continue
+
+            if item is None:
+                break
+            yield item
+
+    response = StreamingHttpResponse(async_stream(), content_type='application/x-ndjson')
     response['X-Accel-Buffering'] = 'no'
-    response['Cache-Control'] = 'no-cache, no-transform'
+    response['Cache-Control'] = 'no-cache, no-transform, no-store, must-revalidate'
     return response
 
 def obter_feriado_brasil(dt):

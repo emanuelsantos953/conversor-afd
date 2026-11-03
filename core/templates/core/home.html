@@ -3,6 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+    <meta http-equiv="Pragma" content="no-cache">
+    <meta http-equiv="Expires" content="0">
     <title>Envio de Batidas • Conversor AFD Fiorilli</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
@@ -453,6 +456,17 @@
             background: linear-gradient(90deg, #1a73e8 0%, #34a853 100%);
             border-radius: 6px;
             transition: width 0.3s ease;
+        }
+
+        @keyframes progress-bar-stripes {
+            0% { background-position-x: 1.5rem; }
+            100% { background-position-x: 0; }
+        }
+
+        .progress-bar-animated {
+            background-image: linear-gradient(45deg, rgba(255, 255, 255, 0.25) 25%, transparent 25%, transparent 50%, rgba(255, 255, 255, 0.25) 50%, rgba(255, 255, 255, 0.25) 75%, transparent 75%, transparent) !important;
+            background-size: 1.5rem 1.5rem !important;
+            animation: progress-bar-stripes 0.8s linear infinite !important;
         }
 
         .progress-status-text {
@@ -997,10 +1011,11 @@
         const liveExistentes = document.getElementById('live-ja-existentes');
         const liveStandby = document.getElementById('live-standby');
 
-        fill.style.width = '0%';
+        fill.classList.add('progress-bar-animated');
+        fill.style.width = '2.5%';
         percentText.textContent = '0.0%';
-        statusText.textContent = 'Enviando arquivo para o servidor...';
-        counterText.textContent = 'Aguardando...';
+        statusText.textContent = 'Conectando ao servidor e enviando arquivo...';
+        counterText.textContent = 'Enviando...';
         liveEnviadas.textContent = '0';
         liveExistentes.textContent = '0';
         liveStandby.textContent = '0';
@@ -1045,12 +1060,31 @@
                     try {
                         const data = JSON.parse(lineTrim);
                         if (data.tipo === 'iniciando') {
-                            statusText.textContent = `Arquivo validado: ${data.total} batida(s) no período selecionado.`;
+                            fill.classList.add('progress-bar-animated');
+                            fill.style.width = '5.0%';
+                            percentText.textContent = '0.0%';
+                            statusText.textContent = data.msg || 'Arquivo recebido. Lendo e filtrando batidas do período...';
+                            counterText.textContent = 'Lendo arquivo...';
+                        } else if (data.tipo === 'arquivo_lido') {
+                            fill.classList.add('progress-bar-animated');
+                            fill.style.width = '8.0%';
+                            percentText.textContent = '0.0%';
+                            statusText.textContent = data.msg || `${data.total} batidas encontradas no período.`;
                             counterText.textContent = `0 de ${data.total}`;
                         } else if (data.tipo === 'sincronizando_sip') {
+                            fill.classList.add('progress-bar-animated');
+                            let sipPct = 8.0;
+                            if (data.total && data.atual) {
+                                sipPct = 8.0 + (data.atual / data.total) * 6.0;
+                                counterText.textContent = `Pré-conferência: ${data.atual}/${data.total}`;
+                            } else {
+                                counterText.textContent = 'Conferindo SIP...';
+                            }
+                            fill.style.width = sipPct.toFixed(1) + '%';
                             statusText.textContent = data.msg || 'Confrontando marcações prévias com o SIP Fiorilli...';
                         } else if (data.tipo === 'progresso') {
-                            const pct = data.pct.toFixed(1);
+                            fill.classList.add('progress-bar-animated');
+                            const pct = parseFloat(data.pct).toFixed(1);
                             fill.style.width = pct + '%';
                             percentText.textContent = pct + '%';
                             counterText.textContent = `${data.atual} de ${data.total}`;
@@ -1065,8 +1099,16 @@
                             liveExistentes.textContent = data.existentes;
                             liveStandby.textContent = data.standby;
                         } else if (data.tipo === 'concluido') {
+                            fill.classList.remove('progress-bar-animated');
                             resumoFinal = data.resumo;
+                            fill.style.width = '100%';
+                            percentText.textContent = '100.0%';
+                            statusText.textContent = '✅ Transmissão concluída com sucesso!';
+                            if (resumoFinal) {
+                                counterText.textContent = `${resumoFinal.total_batidas_periodo} de ${resumoFinal.total_batidas_periodo}`;
+                            }
                         } else if (data.tipo === 'erro') {
+                            fill.classList.remove('progress-bar-animated');
                             throw new Error(data.erro);
                         }
                     } catch (e) {
