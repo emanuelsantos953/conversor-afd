@@ -1072,14 +1072,15 @@ def reemitir_comprovante_pdf(request, envio_id):
 @login_required
 def baixar_afd_fiorilli(request):
     """
-    Gera e faz o download direto do arquivo AFD formatado exatamente no padrão
-    da Portaria 1510 / MTE (AFD Datado) para importação direta no SIP Fiorilli.
+    Gera e faz o download direto do arquivo AFD formatado no padrão
+    da Portaria 1510 / MTE (AFD Datado) ou Portaria 671 (AFD Moderno) para importação direta no SIP Fiorilli.
     """
     resumo = request.session.get('ultimo_envio_ponto')
     if not resumo or not resumo.get('lista_batidas'):
         messages.warning(request, "Nenhum envio recente disponível para download do AFD.")
         return redirect('home')
 
+    formato = request.GET.get('formato', '1510').strip()
     batidas = resumo['lista_batidas']
     now = datetime.now()
 
@@ -1087,65 +1088,113 @@ def baixar_afd_fiorilli(request):
     dt_fim = resumo.get('data_fim', now.strftime('%Y-%m-%d'))
 
     cnpj = "46634218000107"
-    razao = "PREFEITURA DE TAQUARITUBA".ljust(124)[:124]
-    rep_serial = "AYSE09051400".ljust(12)[:12]
-    dt_ger = now.strftime('%d%m%Y')
-    hr_ger = now.strftime('%H%M')
-    cauda = "000020272301072025044801902610592719dc"
+    rep_serial = "AYSE09051400"
 
     p_ini = dt_ini.split('-')
     data_ini_afd = f"{p_ini[2]}{p_ini[1]}{p_ini[0]}" if len(p_ini) == 3 else now.strftime('%d%m%Y')
     p_fim = dt_fim.split('-')
     data_fim_afd = f"{p_fim[2]}{p_fim[1]}{p_fim[0]}" if len(p_fim) == 3 else now.strftime('%d%m%Y')
 
-    # Registro Tipo 1 (Cabeçalho - 244 caracteres conforme Portaria 1510 / MTE)
-    header = f"00000000011{cnpj}0000000000000{razao}{rep_serial}{data_ini_afd}{data_fim_afd}{dt_ger}{hr_ger}{cauda}"
-    lines = [header]
+    lines = []
 
-    # Registros Tipo 3
-    idx_reg = 1
-    for b in batidas:
-        dh_data = b.get('data', '')
-        dh_hora = b.get('hora', '')
-        ident = ''.join(c for c in str(b.get('identificador', '')) if c.isdigit())
-        
-        # Tenta obter o PIS oficial do funcionário no banco caso o identificador tenha vindo como CPF ou matrícula
-        pis_val = None
-        if ident:
-            func_obj = Funcionario.objects.filter(Q(cpf=ident) | Q(matricula=ident) | Q(pis=ident)).first()
-            if func_obj and func_obj.pis:
-                pis_val = ''.join(c for c in func_obj.pis if c.isdigit())
-        if not pis_val:
-            pis_val = ident
+    if formato == '671':
+        # Layout Portaria 671 / MTE (Moderno - ISO 8601 e CPF)
+        razao = "PREFEITURA DE TAQUARITUBA".ljust(150)[:150]
+        rep_serial_fmt = rep_serial.ljust(17)[:17]
+        dt_ger_iso = now.strftime('%Y-%m-%dT%H:%M:%S-0300')
+        header = f"00000000011{cnpj}              {razao}{rep_serial_fmt}{dt_ini}{dt_fim}{dt_ger_iso}0031{cnpj}E8                            53F1"
+        lines.append(header)
 
-        # PIS com 12 dígitos (preenchido com zeros à esquerda no layout AFD Portaria 1510)
-        pis_fmt = pis_val.zfill(12)[-12:] if pis_val else "000000000000"
+        idx_reg = 1
+        for b in batidas:
+            dh_data = b.get('data', '')
+            dh_hora = b.get('hora', '')
+            ident = ''.join(c for c in str(b.get('identificador', '')) if c.isdigit())
 
-        partes_d = dh_data.split('/')
-        if len(partes_d) == 3:
-            data_str = f"{partes_d[0]}{partes_d[1]}{partes_d[2]}"
-        else:
-            data_str = now.strftime('%d%m%Y')
+            cpf_val = None
+            if ident:
+                func_obj = Funcionario.objects.filter(Q(cpf=ident) | Q(matricula=ident) | Q(pis=ident)).first()
+                if func_obj and func_obj.cpf:
+                    cpf_val = ''.join(c for c in func_obj.cpf if c.isdigit())
+            if not cpf_val:
+                cpf_val = ident
 
-        partes_h = dh_hora.split(':')
-        if len(partes_h) >= 2:
-            hora_str = f"{partes_h[0]}{partes_h[1]}"
-        else:
-            hora_str = now.strftime('%H%M')
+            cpf_fmt = cpf_val.zfill(11)[-11:] if cpf_val else "00000000000"
 
-        nsr_str = f"{idx_reg:09d}"
-        line_tipo3 = f"{nsr_str}3{data_str}{hora_str}{pis_fmt}"
-        lines.append(line_tipo3)
-        idx_reg += 1
+            partes_d = dh_data.split('/')
+            if len(partes_d) == 3:
+                data_str = f"{partes_d[2]}-{partes_d[1]}-{partes_d[0]}"
+            else:
+                data_str = now.strftime('%Y-%m-%d')
 
-    # Registro Tipo 9 (Trailer)
-    total_marc = len(lines) - 1
-    trailer = f"999999999000000000{total_marc:09d}00000000000000000009"
-    lines.append(trailer)
+            partes_h = dh_hora.split(':')
+            if len(partes_h) >= 2:
+                hora_str = f"{partes_h[0]}:{partes_h[1]}:{partes_h[2]}" if len(partes_h) >= 3 else f"{partes_h[0]}:{partes_h[1]}:00"
+            else:
+                hora_str = now.strftime('%H:%M:%00')
+
+            dh_iso = f"{data_str}T{hora_str}-0300"
+            nsr_str = f"{idx_reg:09d}"
+            line_tipo3 = f"{nsr_str}3{dh_iso}{cpf_fmt} 0000"
+            lines.append(line_tipo3)
+            idx_reg += 1
+
+        total_marc = len(lines) - 1
+        trailer = f"999999999000000000{total_marc:09d}00000000000000000009"
+        lines.append(trailer)
+        nome_arq = f"AFD_MODERNO_671_{dt_ini}_A_{dt_fim}.txt"
+    else:
+        # Layout Portaria 1510 / MTE (Legado - DDMMAAAA e PIS)
+        razao = "PREFEITURA DE TAQUARITUBA".ljust(124)[:124]
+        rep_serial_fmt = rep_serial.ljust(12)[:12]
+        dt_ger = now.strftime('%d%m%Y')
+        hr_ger = now.strftime('%H%M')
+        cauda = "000020272301072025044801902610592719dc"
+
+        header = f"00000000011{cnpj}0000000000000{razao}{rep_serial_fmt}{data_ini_afd}{data_fim_afd}{dt_ger}{hr_ger}{cauda}"
+        lines.append(header)
+
+        idx_reg = 1
+        for b in batidas:
+            dh_data = b.get('data', '')
+            dh_hora = b.get('hora', '')
+            ident = ''.join(c for c in str(b.get('identificador', '')) if c.isdigit())
+            
+            pis_val = None
+            if ident:
+                func_obj = Funcionario.objects.filter(Q(cpf=ident) | Q(matricula=ident) | Q(pis=ident)).first()
+                if func_obj and func_obj.pis:
+                    pis_val = ''.join(c for c in func_obj.pis if c.isdigit())
+            if not pis_val:
+                pis_val = ident
+
+            pis_fmt = pis_val.zfill(12)[-12:] if pis_val else "000000000000"
+
+            partes_d = dh_data.split('/')
+            if len(partes_d) == 3:
+                data_str = f"{partes_d[0]}{partes_d[1]}{partes_d[2]}"
+            else:
+                data_str = now.strftime('%d%m%Y')
+
+            partes_h = dh_hora.split(':')
+            if len(partes_h) >= 2:
+                hora_str = f"{partes_h[0]}{partes_h[1]}"
+            else:
+                hora_str = now.strftime('%H%M')
+
+            nsr_str = f"{idx_reg:09d}"
+            line_tipo3 = f"{nsr_str}3{data_str}{hora_str}{pis_fmt}"
+            lines.append(line_tipo3)
+            idx_reg += 1
+
+        total_marc = len(lines) - 1
+        trailer = f"999999999000000000{total_marc:09d}00000000000000000009"
+        lines.append(trailer)
+        nome_arq = f"AFD_FIORILLI_{dt_ini}_A_{dt_fim}.txt"
 
     conteudo_txt = "\r\n".join(lines) + "\r\n"
     response = HttpResponse(conteudo_txt, content_type='text/plain; charset=utf-8')
-    response['Content-Disposition'] = f'attachment; filename="AFD_FIORILLI_{dt_ini}_A_{dt_fim}.txt"'
+    response['Content-Disposition'] = f'attachment; filename="{nome_arq}"'
     return response
 
 @login_required
@@ -1522,6 +1571,7 @@ def exportar_afd(request):
         data_inicio = request.POST.get('data_inicio')
         data_fim = request.POST.get('data_fim')
         tipo = request.POST.get('tipo_exportacao')
+        formato = request.POST.get('formato_afd', '1510').strip()
         
         filtros = {}
         if data_inicio:
@@ -1538,40 +1588,88 @@ def exportar_afd(request):
             if func_id:
                 filtros['funcionario__id'] = func_id
 
-        registros = RegistroPonto.objects.filter(**filtros)
+        registros = RegistroPonto.objects.filter(**filtros).select_related('funcionario')
 
         batidas = []
         for reg in registros:
-            pis = reg.funcionario.pis
+            pis = reg.funcionario.pis or ''
+            cpf = reg.funcionario.cpf or ''
             data_batida = reg.data
             for campo in ['entrada_1', 'saida_1', 'entrada_2', 'saida_2', 'entrada_3', 'saida_3']:
                 hora = getattr(reg, campo)
                 if hora:
-                    batidas.append((data_batida, hora, pis))
+                    batidas.append((data_batida, hora, pis, cpf))
         
         batidas.sort(key=lambda x: (x[0], x[1]))
 
-        linhas_arquivo = []
-        linhas_arquivo.append("00000000011466342180001070000000000000PREFEITURA DE TAQUARITUBA                                                                                                   AYSE090514002025-04-102025-08-01010820250721000020272301072025044801902610592719dc")
-        
-        nsr = 1 
-        for b in batidas:
-            data_str = b[0].strftime('%d%m%Y')
-            hora_str = b[1].strftime('%H%M')
-            pis_str = str(b[2]).zfill(11) 
-            nsr_str = str(nsr).zfill(9)   
-            
-            linha = f"{nsr_str}3{data_str}{hora_str}0{pis_str}"
-            linhas_arquivo.append(linha)
-            nsr += 1
-        
-        linhas_arquivo.append("99999999900000000000000110300000000000000000009")
+        cnpj = "46634218000107"
+        razao = "PREFEITURA DE TAQUARITUBA"
+        rep_serial = "AYSE09051400"
+        now = datetime.now()
 
-        conteudo = '\r\n'.join(linhas_arquivo) 
-        
-        response = HttpResponse(conteudo, content_type='text/plain')
-        response['Content-Disposition'] = f'attachment; filename="AFD_Exportado_{data_inicio}_a_{data_fim}.txt"'
-        
+        linhas_arquivo = []
+        if formato == '671':
+            # Padrão Portaria 671 / MTE (Moderno - ISO 8601 e CPF)
+            razao_fmt = razao.ljust(150)[:150]
+            rep_fmt = rep_serial.ljust(17)[:17]
+            dt_ini_str = data_inicio or now.strftime('%Y-%m-%d')
+            dt_fim_str = data_fim or now.strftime('%Y-%m-%d')
+            dt_ger_iso = now.strftime('%Y-%m-%dT%H:%M:%S-0300')
+
+            header = f"00000000011{cnpj}              {razao_fmt}{rep_fmt}{dt_ini_str}{dt_fim_str}{dt_ger_iso}0031{cnpj}E8                            53F1"
+            linhas_arquivo.append(header)
+
+            nsr = 1
+            for b in batidas:
+                data_b, hora_b, pis_b, cpf_b = b
+                data_iso = data_b.strftime('%Y-%m-%d')
+                hora_iso = hora_b.strftime('%H:%M:%S')
+                dh_iso = f"{data_iso}T{hora_iso}-0300"
+
+                cpf_limpo = ''.join(c for c in str(cpf_b) if c.isdigit())
+                if not cpf_limpo:
+                    cpf_limpo = ''.join(c for c in str(pis_b) if c.isdigit())
+                cpf_fmt = cpf_limpo.zfill(11)[-11:] if cpf_limpo else "00000000000"
+
+                nsr_str = f"{nsr:09d}"
+                linha = f"{nsr_str}3{dh_iso}{cpf_fmt} 0000"
+                linhas_arquivo.append(linha)
+                nsr += 1
+
+            total_marc = len(linhas_arquivo) - 1
+            trailer = f"999999999000000000{total_marc:09d}00000000000000000009"
+            linhas_arquivo.append(trailer)
+            nome_arq = f"AFD_Portaria671_{data_inicio}_a_{data_fim}.txt"
+        else:
+            # Padrão Portaria 1510 / MTE (Legado - DDMMAAAA e PIS)
+            razao_fmt = razao.ljust(124)[:124]
+            rep_fmt = rep_serial.ljust(12)[:12]
+            header = f"00000000011{cnpj}0000000000000{razao_fmt}{rep_fmt}2025-04-102025-08-01010820250721000020272301072025044801902610592719dc"
+            linhas_arquivo.append(header)
+
+            nsr = 1
+            for b in batidas:
+                data_b, hora_b, pis_b, cpf_b = b
+                data_str = data_b.strftime('%d%m%Y')
+                hora_str = hora_b.strftime('%H%M')
+                pis_limpo = ''.join(c for c in str(pis_b) if c.isdigit())
+                if not pis_limpo:
+                    pis_limpo = ''.join(c for c in str(cpf_b) if c.isdigit())
+                pis_str = pis_limpo.zfill(11)[-11:] if pis_limpo else "00000000000"
+                nsr_str = f"{nsr:09d}"
+
+                linha = f"{nsr_str}3{data_str}{hora_str}0{pis_str}"
+                linhas_arquivo.append(linha)
+                nsr += 1
+
+            total_marc = len(linhas_arquivo) - 1
+            trailer = f"999999999000000000{total_marc:09d}00000000000000000009"
+            linhas_arquivo.append(trailer)
+            nome_arq = f"AFD_Portaria1510_{data_inicio}_a_{data_fim}.txt"
+
+        conteudo = '\r\n'.join(linhas_arquivo) + '\r\n'
+        response = HttpResponse(conteudo, content_type='text/plain; charset=utf-8')
+        response['Content-Disposition'] = f'attachment; filename="{nome_arq}"'
         return response
 
     grupos = Grupo.objects.all().values_list('nome', flat=True)

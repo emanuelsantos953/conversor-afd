@@ -806,9 +806,14 @@
                 <a href="{% url 'comprovante_envio_pdf' %}" target="_blank" class="btn-pdf" id="btn-gerar-pdf">
                     📄 Gerar Comprovante / PDF das Batidas
                 </a>
-                <a href="{% url 'baixar_afd_fiorilli' %}" class="btn-afd" id="btn-baixar-afd">
-                    💾 Baixar Arquivo AFD Oficial (.txt) para o SIP Fiorilli
-                </a>
+                <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                    <a href="{% url 'baixar_afd_fiorilli' %}?formato=1510" class="btn-afd" id="btn-baixar-afd" style="flex: 1; min-width: 250px;">
+                        💾 Baixar AFD Portaria 1510 (Legado / PIS)
+                    </a>
+                    <a href="{% url 'baixar_afd_fiorilli' %}?formato=671" class="btn-afd" id="btn-baixar-afd-671" style="flex: 1; min-width: 250px; background: #0d9488;">
+                        💾 Baixar AFD Portaria 671 (Moderno / CPF)
+                    </a>
+                </div>
                 <button type="button" class="btn-secondary" onclick="reiniciarEnvio()">
                     🔄 Realizar Novo Envio
                 </button>
@@ -986,7 +991,16 @@
             method: 'POST',
             body: formData
         })
-        .then(response => response.json())
+        .then(async response => {
+            if (!response.ok) {
+                if (response.status === 504) {
+                    throw new Error("O envio atingiu o tempo limite de resposta da requisição (HTTP 504), porém o processamento das batidas continua em execução no servidor. Verifique o menu 'Histórico de Lançamentos' em instantes para conferir a conclusão.");
+                }
+                const errText = await response.text();
+                throw new Error(`Erro do servidor (HTTP ${response.status}).`);
+            }
+            return response.json();
+        })
         .then(data => {
             clearTimeout(timer1);
             clearTimeout(timer2);

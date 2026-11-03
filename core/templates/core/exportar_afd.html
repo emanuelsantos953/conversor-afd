@@ -24,13 +24,19 @@
 <body>
     <div class="card" style="max-width: 600px;">
         <div class="card-header" style="background-color: #28a745; color: white;">
-            Exportar Arquivo AFD (Legado)
+            Exportar Arquivo AFD (Portaria 1510 / Portaria 671)
         </div>
         <div class="card-body">
-            <p style="text-align: center;">Gere o arquivo de ponto para a Folha de Pagamento.</p>
+            <p style="text-align: center;">Gere o arquivo de ponto para importação no SIP Fiorilli ou Folha de Pagamento.</p>
             
             <form method="POST">
                 {% csrf_token %}
+                
+                <label><strong>Padrão do Arquivo AFD:</strong></label>
+                <div class="radio-group" style="margin-bottom: 18px; background: #f8fafc; padding: 10px; border-radius: 6px; border: 1px solid #e2e8f0;">
+                    <label style="cursor: pointer;"><input type="radio" name="formato_afd" value="1510" checked> <strong>Portaria 1510</strong> (Tradicional / PIS)</label>
+                    <label style="cursor: pointer;"><input type="radio" name="formato_afd" value="671"> <strong>Portaria 671</strong> (Moderno / CPF e ISO)</label>
+                </div>
                 
                 <div style="display: flex; gap: 10px; margin-bottom: 20px;">
                     <div style="flex: 1;">
