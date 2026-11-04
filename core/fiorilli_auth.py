@@ -92,6 +92,10 @@ class FiorilliBackend(BaseBackend):
 
             user.save()
 
+            # Anexa atributos temporários ao objeto user para persistir no signal pós-login
+            user._fiorilli_token = token
+            user._fiorilli_entidade = entidade
+
             # Vincula dados do operador autenticado na sessão HTTP (para envio futuro de ponto)
             if request and hasattr(request, 'session'):
                 request.session['fiorilli_autenticado'] = True
@@ -110,3 +114,25 @@ class FiorilliBackend(BaseBackend):
             return User.objects.get(pk=user_id)
         except User.DoesNotExist:
             return None
+
+from django.contrib.auth.signals import user_logged_in
+from django.dispatch import receiver
+
+@receiver(user_logged_in)
+def ao_logar_persistir_fiorilli_token(sender, request, user, **kwargs):
+    """
+    Garante que o token da Fiorilli permaneça na sessão mesmo após o Django
+    executar request.session.flush() ou cycle_key() durante o login.
+    """
+    token = getattr(user, '_fiorilli_token', None)
+    if not token and hasattr(request, 'session'):
+        token = request.session.get('fiorilli_auth_token')
+
+    if token and hasattr(request, 'session'):
+        request.session['fiorilli_autenticado'] = True
+        request.session['fiorilli_usuario'] = user.username
+        request.session['fiorilli_auth_token'] = token
+        request.session['fiorilli_entidade'] = getattr(user, '_fiorilli_entidade', '001')
+        request.session.modified = True
+        logger.info(f"[Fiorilli Auth] Token da Fiorilli persistido com sucesso na sessão de '{user.username}'.")
+

@@ -156,9 +156,10 @@ def sincronizar_batidas_fiorilli_previas(fiorilli_svc, funcionarios, dt_ini=None
     Consulta em paralelo na API SIP Fiorilli as batidas existentes para os funcionários
     do lote dentro do período selecionado (ex: lançadas manualmente pelo RH no Fiorilli)
     e sincroniza na base local RegistroPonto antes do envio das novas batidas.
+    Retorna (total_batidas_sip, novas_importadas, chaves_sip_existentes).
     """
     if not fiorilli_svc or not fiorilli_svc.auth_token or not funcionarios:
-        return 0, 0
+        return 0, 0, set()
 
     import concurrent.futures
 
@@ -169,6 +170,7 @@ def sincronizar_batidas_fiorilli_previas(fiorilli_svc, funcionarios, dt_ini=None
     novas_importadas = 0
     total_funcs = len(funcionarios)
     funcs_concluidos = 0
+    chaves_sip_existentes = set()
 
     def _consultar_servidor(func):
         reg = func.matricula
@@ -253,6 +255,15 @@ def sincronizar_batidas_fiorilli_previas(fiorilli_svc, funcionarios, dt_ini=None
 
                 total_batidas_sip += 1
 
+                # Mapeia chaves de batidas confirmadas que já existem na base do SIP
+                d_iso = d_batida.isoformat()
+                h_hm = h_batida.strftime('%H:%M')
+                h_sec = h_batida.strftime('%H:%M:%S')
+                chaves_sip_existentes.add((func.id, d_iso, h_hm))
+                chaves_sip_existentes.add((func.id, d_iso, h_sec))
+                chaves_sip_existentes.add((func.matricula, d_iso, h_hm))
+                chaves_sip_existentes.add((func.matricula, d_iso, h_sec))
+
                 try:
                     reg_pt, _ = RegistroPonto.objects.get_or_create(
                         funcionario=func,
@@ -276,7 +287,7 @@ def sincronizar_batidas_fiorilli_previas(fiorilli_svc, funcionarios, dt_ini=None
                     logger.error(f"[Sincronização SIP] Erro ao gravar batida prévia de {func.nome_completo}: {e}")
 
     logger.info(f"[Sincronização SIP] Concluída pré-conferência: {total_batidas_sip} batidas no SIP, {novas_importadas} importadas para base local.")
-    return total_batidas_sip, novas_importadas
+    return total_batidas_sip, novas_importadas, chaves_sip_existentes
 
 @login_required
 def processar_envio_batidas(request):
@@ -324,6 +335,18 @@ def processar_envio_batidas(request):
     user_obj = request.user if request.user.is_authenticated else None
     fiorilli_svc = FiorilliService.from_request(request)
     session_data = request.session
+
+    # Trava mandatória: Impede processar sem autenticação ativa com o SIP Fiorilli
+    if not fiorilli_svc.auth_token:
+        try:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+        except Exception:
+            pass
+        return JsonResponse({
+            'sucesso': False,
+            'erro': 'A sua sessão de conexão com a API do SIP Fiorilli expirou ou não está autenticada. Por favor, encerre a sessão (sair) e faça login novamente para transmitir as batidas para a Fiorilli.'
+        }, status=401)
 
     q = queue.Queue()
 
@@ -400,6 +423,7 @@ def processar_envio_batidas(request):
                     funcionarios_no_lote.add(func_cand)
 
             total_sincronizadas_sip = 0
+            chaves_sip_existentes = set()
             if fiorilli_svc.auth_token and funcionarios_no_lote:
                 tot_funcs = len(funcionarios_no_lote)
                 q.put(json.dumps({
@@ -418,7 +442,7 @@ def processar_envio_batidas(request):
                     }) + "\n")
 
                 try:
-                    total_sincronizadas_sip, _ = sincronizar_batidas_fiorilli_previas(
+                    total_sincronizadas_sip, _, chaves_sip_existentes = sincronizar_batidas_fiorilli_previas(
                         fiorilli_svc=fiorilli_svc,
                         funcionarios=list(funcionarios_no_lote),
                         dt_ini=dt_ini_obj,
@@ -686,11 +710,22 @@ def processar_envio_batidas(request):
                 status_envio = "SUCESSO"
                 registro_envio = reg or ident_limpo
 
-                if ja_existia_no_ponto:
-                    # Batida já constava no espelho deste servidor: não reenvia!
+                # Verifica se a batida já constava comprovadamente no SIP Fiorilli
+                d_iso_b = data_b.isoformat() if dt_obj else ''
+                h_hm_b = hora_b.strftime('%H:%M') if dt_obj else ''
+                h_sec_b = hora_b.strftime('%H:%M:%S') if dt_obj else ''
+
+                ja_estava_no_sip = (
+                    (func.id, d_iso_b, h_hm_b) in chaves_sip_existentes or
+                    (func.id, d_iso_b, h_sec_b) in chaves_sip_existentes or
+                    (func.matricula, d_iso_b, h_hm_b) in chaves_sip_existentes or
+                    (func.matricula, d_iso_b, h_sec_b) in chaves_sip_existentes
+                )
+
+                if ja_estava_no_sip:
                     total_ja_existentes += 1
                     status_envio = "EXISTENTE"
-                elif fiorilli_svc.auth_token and dh:
+                elif dh:
                     ok, msg, f_id = fiorilli_svc.enviar_batida(
                         registro=registro_envio,
                         data_referencia=d_ref or str(dh).split()[0],
