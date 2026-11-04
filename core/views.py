@@ -2626,7 +2626,7 @@ def vincular_enviar_standby(request):
         return redirect('painel_standby')
 
     from .fiorilli_service import FiorilliService
-    fiorilli_svc = FiorilliService(request=request)
+    fiorilli_svc = FiorilliService.from_request(request)
 
     dias_semana_pt = ['seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom']
     seq_por_dia = {}
@@ -2742,7 +2742,7 @@ def reprocessar_standby(request):
         return redirect('painel_standby')
 
     from .fiorilli_service import FiorilliService
-    fiorilli_svc = FiorilliService(request=request)
+    fiorilli_svc = FiorilliService.from_request(request)
 
     if not fiorilli_svc.auth_token:
         messages.error(request, "Sessão com o SIP Fiorilli não autenticada para reprocessamento.")
