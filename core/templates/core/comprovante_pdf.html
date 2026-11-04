@@ -83,13 +83,27 @@
             transform: translateY(-1px);
         }
 
-        .btn-back {
+        .btn-print-secondary {
             background: #334155;
-            color: #e2e8f0;
+            color: #f8fafc;
+            border: 1px solid #475569;
+        }
+
+        .btn-print-secondary:hover {
+            background: #475569;
+            color: #ffffff;
+            transform: translateY(-1px);
+        }
+
+        .btn-back {
+            background: #1e293b;
+            color: #94a3b8;
+            border: 1px solid #334155;
         }
 
         .btn-back:hover {
-            background: #475569;
+            background: #334155;
+            color: #ffffff;
         }
 
         /* CONTAINER DAS FOLHAS */
@@ -585,9 +599,19 @@
         }
 
         /* ========================================================
-           REGRAS DE IMPRESSÃO / SALVAR COMO PDF (A4)
+           REGRAS DE IMPRESSÃO / SALVAR COMO PDF (A4 ULTRA-LEVE)
            ======================================================== */
         @media print {
+            /* 1. Reset global para renderização vetorial pura: remove sombras, filtros e curvas pesadas */
+            * {
+                box-shadow: none !important;
+                text-shadow: none !important;
+                filter: none !important;
+                -webkit-filter: none !important;
+                border-radius: 0 !important;
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
+            }
+
             body {
                 background: #ffffff !important;
                 padding: 0 !important;
@@ -608,6 +632,30 @@
                 max-width: 100% !important;
                 margin: 0 !important;
                 padding: 0 !important;
+            }
+
+            /* Modos de impressão seletiva */
+            body.print-modo-capa .folha-servidor {
+                display: none !important;
+            }
+            body.print-modo-capa .folha-rosto {
+                page-break-after: avoid !important;
+                break-after: avoid !important;
+                min-height: auto !important;
+            }
+
+            body.print-modo-servidor .folha-rosto {
+                display: none !important;
+            }
+            body.print-modo-servidor .folha-servidor {
+                display: none !important;
+            }
+            body.print-modo-servidor .folha-servidor.print-alvo {
+                display: block !important;
+                page-break-before: avoid !important;
+                break-before: avoid !important;
+                page-break-after: avoid !important;
+                break-after: avoid !important;
             }
 
             .folha-rosto {
@@ -670,44 +718,108 @@
                 color: #ffffff !important;
                 -webkit-print-color-adjust: exact;
                 print-color-adjust: exact;
+                border: 1px solid #0f172a !important;
             }
 
             .tabela-mes td {
                 padding: 1.6px 2px !important;
                 font-size: 8pt !important;
                 line-height: 1.12 !important;
+                border: 1px solid #cbd5e1 !important;
             }
 
+            /* Otimização radical de peso das batidas: texto colorido de alto contraste sem caixas pesadas */
             .badge-batida {
                 font-size: 8pt !important;
-                padding: 1px 3px !important;
-                -webkit-print-color-adjust: exact;
-                print-color-adjust: exact;
+                padding: 0 !important;
+                background: transparent !important;
+                border: none !important;
+                display: inline !important;
             }
 
             .badge-batida.batida-nova {
-                background-color: #dcfce7 !important;
                 color: #15803d !important;
-                border-color: #86efac !important;
+                font-weight: 700 !important;
+            }
+
+            .badge-batida.batida-nova .tag-nova {
+                font-size: 6.5pt !important;
+                background-color: #16a34a !important;
+                color: #ffffff !important;
+                padding: 0.5px 2px !important;
+                margin-left: 1.5px !important;
+                font-weight: 700 !important;
+                vertical-align: baseline !important;
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
             }
 
             .badge-batida.batida-existente {
-                background-color: #f1f5f9 !important;
-                color: #475569 !important;
-                border-color: #cbd5e1 !important;
+                color: #1e293b !important;
+                font-weight: 500 !important;
             }
 
-            .badge-dia, .badge-sit {
+            .sem-batida {
+                color: #94a3b8 !important;
+                font-size: 8pt !important;
+            }
+
+            .badge-dia {
+                padding: 0.5px 2px !important;
+                font-size: 8pt !important;
+                border-radius: 0 !important;
                 -webkit-print-color-adjust: exact;
                 print-color-adjust: exact;
             }
 
-            .linha-sabado td, .linha-domingo td, .linha-feriado td {
+            .badge-sit {
+                padding: 0.5px 3px !important;
+                font-size: 7.5pt !important;
+                border-radius: 0 !important;
                 -webkit-print-color-adjust: exact;
                 print-color-adjust: exact;
             }
 
-            .servidor-box, .info-grid, .stat-card {
+            /* Cores de fundo preservadas para finais de semana e feriados */
+            .linha-sabado td {
+                background-color: #f8fafc !important;
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+            }
+
+            .linha-domingo td {
+                background-color: #fef2f2 !important;
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+            }
+
+            .linha-feriado td {
+                background-color: #fefce8 !important;
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+            }
+
+            .servidor-box {
+                background: #f8fafc !important;
+                border: 1px solid #cbd5e1 !important;
+                border-left: 4px solid #2563eb !important;
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+            }
+
+            .mini-resumo-servidor {
+                background: #ffffff !important;
+                border: 1px solid #e2e8f0 !important;
+            }
+
+            .info-grid {
+                background: #f8fafc !important;
+                border: 1px solid #e2e8f0 !important;
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+            }
+
+            .stat-card {
                 -webkit-print-color-adjust: exact;
                 print-color-adjust: exact;
             }
@@ -719,6 +831,8 @@
                 color: #ffffff !important;
                 font-size: 8pt !important;
                 padding: 2px 8px !important;
+                border-radius: 0 !important;
+                box-shadow: none !important;
                 -webkit-print-color-adjust: exact !important;
                 print-color-adjust: exact !important;
             }
@@ -730,10 +844,10 @@
 <!-- BARRA DE AÇÕES FLUTUANTE (SOMENTE NA TELA) -->
 <div class="actions-bar">
     <div class="info-label-bar">
-        📄 Lote: <strong>{{ resumo.envio_id }}</strong> &bull; Total: <strong>{{ resumo.total_paginas }} páginas</strong> ({{ resumo.folhas_funcionarios|length }} servidor{% if resumo.folhas_funcionarios|length != 1 %}es com batidas{% else %} com batidas{% endif %})
+        📄 Lote: <strong>{{ resumo.envio_id }}</strong> &bull; Total: <strong>{{ resumo.total_paginas }} pág.</strong> ({{ resumo.folhas_funcionarios|length }} servidor{% if resumo.folhas_funcionarios|length != 1 %}es{% endif %})
     </div>
     {% if resumo.folhas_funcionarios %}
-    <select class="select-servidor-jump" onchange="irParaServidor(this.value)" title="Ir diretamente para a folha do colaborador">
+    <select class="select-servidor-jump" id="select-servidor-jump" onchange="irParaServidor(this.value)" title="Ir diretamente para a folha do colaborador">
         <option value="capa">Página 1 (Capa Oficial)</option>
         {% for f in resumo.folhas_funcionarios %}
         <option value="servidor-{{ forloop.counter }}">Pág {{ forloop.counter|add:1 }}. {{ f.nome|truncatechars:22 }} (Matr. {{ f.matricula }})</option>
@@ -741,7 +855,11 @@
     </select>
     {% endif %}
     <button onclick="window.close()" class="btn-action btn-back" title="Fechar visualização">✕ Fechar</button>
-    <button onclick="window.print()" class="btn-action btn-print" title="Salvar em PDF ou imprimir">🖨️ Salvar em PDF / Imprimir</button>
+    <button onclick="imprimirApenas('capa')" class="btn-action btn-print-secondary" title="Salvar apenas o Protocolo Oficial em PDF (1 página ultra leve)">📄 Apenas Capa</button>
+    {% if resumo.folhas_funcionarios %}
+    <button onclick="imprimirApenas('servidor')" class="btn-action btn-print-secondary" title="Salvar em PDF apenas a folha do servidor selecionado na lista">👤 Apenas Servidor</button>
+    {% endif %}
+    <button onclick="imprimirApenas('tudo')" class="btn-action btn-print" title="Salvar em PDF todas as páginas do lote com renderização vetorial otimizada">🖨️ Salvar Tudo em PDF</button>
 </div>
 
 <div class="page-container">
@@ -994,104 +1112,15 @@
                     <tbody>
                         {% for d in folha.dias %}
                         <tr class="{% if d.is_feriado %}linha-feriado{% elif d.is_domingo %}linha-domingo{% elif d.is_sabado %}linha-sabado{% endif %}">
-                            <!-- DATA -->
-                            <td style="font-weight: 600; text-align: left; padding-left: 6px;">
-                                {{ d.data_fmt }}
-                            </td>
-
-                            <!-- DIA DA SEMANA -->
-                            <td>
-                                {% if d.is_feriado %}
-                                    <span class="badge-dia feriado">{{ d.dia_semana }}</span>
-                                {% elif d.is_domingo %}
-                                    <span class="badge-dia dom">{{ d.dia_semana }}</span>
-                                {% elif d.is_sabado %}
-                                    <span class="badge-dia sab">{{ d.dia_semana }}</span>
-                                {% else %}
-                                    <span class="badge-dia util">{{ d.dia_semana }}</span>
-                                {% endif %}
-                            </td>
-
-                            <!-- ENTRADA 1 -->
-                            <td>
-                                {% if d.e1.presente %}
-                                    <span class="badge-batida {% if d.e1.is_nova %}batida-nova{% else %}batida-existente{% endif %}" title="{{ d.e1.rotulo }}">
-                                        {{ d.e1.hora }}{% if d.e1.is_nova %}<span class="tag-nova">NOVA</span>{% endif %}
-                                    </span>
-                                {% else %}
-                                    <span class="sem-batida">-</span>
-                                {% endif %}
-                            </td>
-
-                            <!-- SAÍDA 1 -->
-                            <td>
-                                {% if d.s1.presente %}
-                                    <span class="badge-batida {% if d.s1.is_nova %}batida-nova{% else %}batida-existente{% endif %}" title="{{ d.s1.rotulo }}">
-                                        {{ d.s1.hora }}{% if d.s1.is_nova %}<span class="tag-nova">NOVA</span>{% endif %}
-                                    </span>
-                                {% else %}
-                                    <span class="sem-batida">-</span>
-                                {% endif %}
-                            </td>
-
-                            <!-- ENTRADA 2 -->
-                            <td>
-                                {% if d.e2.presente %}
-                                    <span class="badge-batida {% if d.e2.is_nova %}batida-nova{% else %}batida-existente{% endif %}" title="{{ d.e2.rotulo }}">
-                                        {{ d.e2.hora }}{% if d.e2.is_nova %}<span class="tag-nova">NOVA</span>{% endif %}
-                                    </span>
-                                {% else %}
-                                    <span class="sem-batida">-</span>
-                                {% endif %}
-                            </td>
-
-                            <!-- SAÍDA 2 -->
-                            <td>
-                                {% if d.s2.presente %}
-                                    <span class="badge-batida {% if d.s2.is_nova %}batida-nova{% else %}batida-existente{% endif %}" title="{{ d.s2.rotulo }}">
-                                        {{ d.s2.hora }}{% if d.s2.is_nova %}<span class="tag-nova">NOVA</span>{% endif %}
-                                    </span>
-                                {% else %}
-                                    <span class="sem-batida">-</span>
-                                {% endif %}
-                            </td>
-
-                            <!-- ENTRADA 3 -->
-                            <td>
-                                {% if d.e3.presente %}
-                                    <span class="badge-batida {% if d.e3.is_nova %}batida-nova{% else %}batida-existente{% endif %}" title="{{ d.e3.rotulo }}">
-                                        {{ d.e3.hora }}{% if d.e3.is_nova %}<span class="tag-nova">NOVA</span>{% endif %}
-                                    </span>
-                                {% else %}
-                                    <span class="sem-batida">-</span>
-                                {% endif %}
-                            </td>
-
-                            <!-- SAÍDA 3 -->
-                            <td>
-                                {% if d.s3.presente %}
-                                    <span class="badge-batida {% if d.s3.is_nova %}batida-nova{% else %}batida-existente{% endif %}" title="{{ d.s3.rotulo }}">
-                                        {{ d.s3.hora }}{% if d.s3.is_nova %}<span class="tag-nova">NOVA</span>{% endif %}
-                                    </span>
-                                {% else %}
-                                    <span class="sem-batida">-</span>
-                                {% endif %}
-                            </td>
-
-                            <!-- OCORRÊNCIA / STATUS DO DIA -->
-                            <td style="text-align: left; padding-left: 6px;">
-                                {% if d.is_feriado %}
-                                    <span class="badge-sit feriado">🎉 {{ d.nome_feriado }}</span>
-                                {% elif d.is_domingo %}
-                                    <span class="badge-sit domingo">DSR - Domingo</span>
-                                {% elif d.is_sabado %}
-                                    <span class="badge-sit sabado">DSR - Sábado</span>
-                                {% elif d.qtd_batidas > 0 %}
-                                    <span class="badge-sit normal">✅ {{ d.qtd_batidas }} batida(s)</span>
-                                {% else %}
-                                    <span class="badge-sit folga">Folga / Sem marcação</span>
-                                {% endif %}
-                            </td>
+                            <td style="font-weight: 600; text-align: left; padding-left: 6px;">{{ d.data_fmt }}</td>
+                            <td>{% if d.is_feriado %}<span class="badge-dia feriado">{{ d.dia_semana }}</span>{% elif d.is_domingo %}<span class="badge-dia dom">{{ d.dia_semana }}</span>{% elif d.is_sabado %}<span class="badge-dia sab">{{ d.dia_semana }}</span>{% else %}<span class="badge-dia util">{{ d.dia_semana }}</span>{% endif %}</td>
+                            <td>{% if d.e1.presente %}<span class="badge-batida {% if d.e1.is_nova %}batida-nova{% else %}batida-existente{% endif %}" title="{{ d.e1.rotulo }}">{{ d.e1.hora }}{% if d.e1.is_nova %}<span class="tag-nova">NOVA</span>{% endif %}</span>{% else %}<span class="sem-batida">-</span>{% endif %}</td>
+                            <td>{% if d.s1.presente %}<span class="badge-batida {% if d.s1.is_nova %}batida-nova{% else %}batida-existente{% endif %}" title="{{ d.s1.rotulo }}">{{ d.s1.hora }}{% if d.s1.is_nova %}<span class="tag-nova">NOVA</span>{% endif %}</span>{% else %}<span class="sem-batida">-</span>{% endif %}</td>
+                            <td>{% if d.e2.presente %}<span class="badge-batida {% if d.e2.is_nova %}batida-nova{% else %}batida-existente{% endif %}" title="{{ d.e2.rotulo }}">{{ d.e2.hora }}{% if d.e2.is_nova %}<span class="tag-nova">NOVA</span>{% endif %}</span>{% else %}<span class="sem-batida">-</span>{% endif %}</td>
+                            <td>{% if d.s2.presente %}<span class="badge-batida {% if d.s2.is_nova %}batida-nova{% else %}batida-existente{% endif %}" title="{{ d.s2.rotulo }}">{{ d.s2.hora }}{% if d.s2.is_nova %}<span class="tag-nova">NOVA</span>{% endif %}</span>{% else %}<span class="sem-batida">-</span>{% endif %}</td>
+                            <td>{% if d.e3.presente %}<span class="badge-batida {% if d.e3.is_nova %}batida-nova{% else %}batida-existente{% endif %}" title="{{ d.e3.rotulo }}">{{ d.e3.hora }}{% if d.e3.is_nova %}<span class="tag-nova">NOVA</span>{% endif %}</span>{% else %}<span class="sem-batida">-</span>{% endif %}</td>
+                            <td>{% if d.s3.presente %}<span class="badge-batida {% if d.s3.is_nova %}batida-nova{% else %}batida-existente{% endif %}" title="{{ d.s3.rotulo }}">{{ d.s3.hora }}{% if d.s3.is_nova %}<span class="tag-nova">NOVA</span>{% endif %}</span>{% else %}<span class="sem-batida">-</span>{% endif %}</td>
+                            <td style="text-align: left; padding-left: 6px;">{% if d.is_feriado %}<span class="badge-sit feriado">🎉 {{ d.nome_feriado }}</span>{% elif d.is_domingo %}<span class="badge-sit domingo">DSR - Domingo</span>{% elif d.is_sabado %}<span class="badge-sit sabado">DSR - Sábado</span>{% elif d.qtd_batidas > 0 %}<span class="badge-sit normal">✅ {{ d.qtd_batidas }} batida(s)</span>{% else %}<span class="badge-sit folga">Folga / Sem marcação</span>{% endif %}</td>
                         </tr>
                         {% endfor %}
                     </tbody>
@@ -1147,11 +1176,41 @@
         }
     }
 
+    function imprimirApenas(tipo) {
+        document.body.classList.remove('print-modo-capa', 'print-modo-servidor');
+        
+        if (tipo === 'capa') {
+            document.body.classList.add('print-modo-capa');
+            window.print();
+            setTimeout(() => document.body.classList.remove('print-modo-capa'), 1500);
+        } else if (tipo === 'servidor') {
+            const select = document.getElementById('select-servidor-jump');
+            const val = select ? select.value : 'capa';
+            if (!val || val === 'capa') {
+                alert('Por favor, selecione um servidor no menu da barra inferior para imprimir a folha individual.');
+                return;
+            }
+            document.querySelectorAll('.folha-servidor').forEach(el => el.classList.remove('print-alvo'));
+            const alvo = document.getElementById(val);
+            if (alvo) {
+                alvo.classList.add('print-alvo');
+                document.body.classList.add('print-modo-servidor');
+                window.print();
+                setTimeout(() => {
+                    document.body.classList.remove('print-modo-servidor');
+                    alvo.classList.remove('print-alvo');
+                }, 1500);
+            }
+        } else {
+            window.print();
+        }
+    }
+
     // Atalho Ctrl+P para imprimir ou salvar como PDF
     window.addEventListener('keydown', function(e) {
         if ((e.ctrlKey || e.metaKey) && e.key === 'p') {
             e.preventDefault();
-            window.print();
+            imprimirApenas('tudo');
         }
     });
 </script>
