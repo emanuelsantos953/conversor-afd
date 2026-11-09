@@ -18,7 +18,7 @@ from .models import Funcionario, RegistroPonto, PisIgnorado, MatriculaIgnorada, 
 from .fiorilli_service import FiorilliService
 from django.db import IntegrityError
 from django.db.models import Q  
-from datetime import datetime, date, timedelta
+from datetime import datetime, date, time as dt_time, timedelta
 import calendar
 
 logger = logging.getLogger(__name__)
@@ -220,10 +220,10 @@ def sincronizar_batidas_fiorilli_previas(fiorilli_svc, funcionarios, dt_ini=None
                         dt_date = date(ano, mes, dia)
                         if len(partes) > 1:
                             t_partes = partes[1].split(':')
-                            dt_time = time(int(t_partes[0]), int(t_partes[1]), int(t_partes[2]) if len(t_partes) > 2 else 0)
+                            dt_time_obj = dt_time(int(t_partes[0]), int(t_partes[1]), int(t_partes[2]) if len(t_partes) > 2 else 0)
                         else:
-                            dt_time = time(0, 0)
-                        dt_obj = datetime.combine(dt_date, dt_time)
+                            dt_time_obj = dt_time(0, 0)
+                        dt_obj = datetime.combine(dt_date, dt_time_obj)
                     elif len(dh_str) >= 10 and dh_str[4] in ('-', '/'):
                         partes = dh_str.split()
                         sep = dh_str[4]
@@ -234,10 +234,10 @@ def sincronizar_batidas_fiorilli_previas(fiorilli_svc, funcionarios, dt_ini=None
                         dt_date = date(ano, mes, dia)
                         if len(partes) > 1:
                             t_partes = partes[1].split(':')
-                            dt_time = time(int(t_partes[0]), int(t_partes[1]), int(t_partes[2]) if len(t_partes) > 2 else 0)
+                            dt_time_obj = dt_time(int(t_partes[0]), int(t_partes[1]), int(t_partes[2]) if len(t_partes) > 2 else 0)
                         else:
-                            dt_time = time(0, 0)
-                        dt_obj = datetime.combine(dt_date, dt_time)
+                            dt_time_obj = dt_time(0, 0)
+                        dt_obj = datetime.combine(dt_date, dt_time_obj)
                 except Exception as ex:
                     logger.debug(f"[Sincronização SIP] Erro ao converter data '{dh_str}': {ex}")
                     continue
@@ -683,18 +683,27 @@ def processar_envio_batidas(request):
                     except Exception as e:
                         logger.error(f"Erro ao gravar RegistroPonto para {func.nome_completo}: {e}")
 
+                # Verifica se a batida já constava comprovadamente no SIP Fiorilli
+                d_iso_b = data_b.isoformat() if dt_obj else ''
+                h_hm_b = hora_b.strftime('%H:%M') if dt_obj else ''
+                h_sec_b = hora_b.strftime('%H:%M:%S') if dt_obj else ''
+
+                ja_estava_no_sip = (
+                    (func.id, d_iso_b, h_hm_b) in chaves_sip_existentes or
+                    (func.id, d_iso_b, h_sec_b) in chaves_sip_existentes or
+                    (func.matricula, d_iso_b, h_hm_b) in chaves_sip_existentes or
+                    (func.matricula, d_iso_b, h_sec_b) in chaves_sip_existentes
+                )
+
                 if dt_obj:
-                    hora_hhmm_tr = hora_b.strftime('%H:%M')
-                    hora_full_tr = hora_b.strftime('%H:%M:%S')
-                    data_iso_tr = data_b.isoformat()
-                    if ja_existia_no_ponto:
-                        existentes_batidas_keys.add(f"{func.id}_{data_iso_tr}_{hora_hhmm_tr}")
-                        existentes_batidas_keys.add(f"{func.id}_{data_iso_tr}_{hora_full_tr}")
-                        existentes_batidas_keys.add(f"{func.matricula}_{data_iso_tr}_{hora_hhmm_tr}")
+                    if ja_existia_no_ponto or ja_estava_no_sip:
+                        existentes_batidas_keys.add(f"{func.id}_{d_iso_b}_{h_hm_b}")
+                        existentes_batidas_keys.add(f"{func.id}_{d_iso_b}_{h_sec_b}")
+                        existentes_batidas_keys.add(f"{func.matricula}_{d_iso_b}_{h_hm_b}")
                     else:
-                        novas_batidas_keys.add(f"{func.id}_{data_iso_tr}_{hora_hhmm_tr}")
-                        novas_batidas_keys.add(f"{func.id}_{data_iso_tr}_{hora_full_tr}")
-                        novas_batidas_keys.add(f"{func.matricula}_{data_iso_tr}_{hora_hhmm_tr}")
+                        novas_batidas_keys.add(f"{func.id}_{d_iso_b}_{h_hm_b}")
+                        novas_batidas_keys.add(f"{func.id}_{d_iso_b}_{h_sec_b}")
+                        novas_batidas_keys.add(f"{func.matricula}_{d_iso_b}_{h_hm_b}")
 
                 # Determina o tipo de batida efetivo (Entrada ou Saída alternada)
                 if dt_obj and func:
@@ -710,19 +719,7 @@ def processar_envio_batidas(request):
                 status_envio = "SUCESSO"
                 registro_envio = reg or ident_limpo
 
-                # Verifica se a batida já constava comprovadamente no SIP Fiorilli
-                d_iso_b = data_b.isoformat() if dt_obj else ''
-                h_hm_b = hora_b.strftime('%H:%M') if dt_obj else ''
-                h_sec_b = hora_b.strftime('%H:%M:%S') if dt_obj else ''
-
-                ja_estava_no_sip = (
-                    (func.id, d_iso_b, h_hm_b) in chaves_sip_existentes or
-                    (func.id, d_iso_b, h_sec_b) in chaves_sip_existentes or
-                    (func.matricula, d_iso_b, h_hm_b) in chaves_sip_existentes or
-                    (func.matricula, d_iso_b, h_sec_b) in chaves_sip_existentes
-                )
-
-                if ja_estava_no_sip:
+                if ja_estava_no_sip or ja_existia_no_ponto:
                     total_ja_existentes += 1
                     status_envio = "EXISTENTE"
                 elif dh:
@@ -742,6 +739,11 @@ def processar_envio_batidas(request):
                         else:
                             total_enviadas += 1
                             status_envio = "SUCESSO"
+                            if dt_obj:
+                                chaves_sip_existentes.add((func.id, d_iso_b, h_hm_b))
+                                chaves_sip_existentes.add((func.id, d_iso_b, h_sec_b))
+                                chaves_sip_existentes.add((func.matricula, d_iso_b, h_hm_b))
+                                chaves_sip_existentes.add((func.matricula, d_iso_b, h_sec_b))
                     else:
                         logger.warning(f"[Fiorilli Envio] Falha na batida {dh} de {nome or ident_limpo}: {msg}")
                         total_enviadas += 1
