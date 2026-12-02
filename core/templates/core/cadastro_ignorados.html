@@ -60,7 +60,12 @@
                             {% for item in matriculas %}
                             <tr>
                                 <td>{{ item.matricula }}</td>
-                                <td style="text-align: center;"><a href="{% url 'remover_ignorado' 'matricula' item.id %}" class="btn-danger btn-sm" onclick="return confirm('Remover esta matrícula dos ignorados?');">Remover</a></td>
+                                <td style="text-align: center;">
+                                    <form method="post" action="{% url 'remover_ignorado' 'matricula' item.id %}" style="display: inline;">
+                                        {% csrf_token %}
+                                        <button type="submit" class="btn-danger btn-sm">Remover</button>
+                                    </form>
+                                </td>
                             </tr>
                             {% empty %}
                             <tr><td colspan="2" style="text-align: center; color: #777;">Nenhuma matrícula cadastrada.</td></tr>
@@ -89,7 +94,12 @@
                             {% for item in cpfs %}
                             <tr>
                                 <td>{{ item.cpf }}</td>
-                                <td style="text-align: center;"><a href="{% url 'remover_ignorado' 'cpf' item.id %}" class="btn-danger btn-sm" onclick="return confirm('Remover este CPF dos ignorados?');">Remover</a></td>
+                                <td style="text-align: center;">
+                                    <form method="post" action="{% url 'remover_ignorado' 'cpf' item.id %}" style="display: inline;">
+                                        {% csrf_token %}
+                                        <button type="submit" class="btn-danger btn-sm">Remover</button>
+                                    </form>
+                                </td>
                             </tr>
                             {% empty %}
                             <tr><td colspan="2" style="text-align: center; color: #777;">Nenhum CPF cadastrado.</td></tr>
@@ -118,7 +128,12 @@
                             {% for item in pis %}
                             <tr>
                                 <td>{{ item.pis }}</td>
-                                <td style="text-align: center;"><a href="{% url 'remover_ignorado' 'pis' item.id %}" class="btn-danger btn-sm" onclick="return confirm('Remover este PIS dos ignorados?');">Remover</a></td>
+                                <td style="text-align: center;">
+                                    <form method="post" action="{% url 'remover_ignorado' 'pis' item.id %}" style="display: inline;">
+                                        {% csrf_token %}
+                                        <button type="submit" class="btn-danger btn-sm">Remover</button>
+                                    </form>
+                                </td>
                             </tr>
                             {% empty %}
                             <tr><td colspan="2" style="text-align: center; color: #777;">Nenhum PIS cadastrado.</td></tr>

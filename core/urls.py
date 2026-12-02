@@ -3,7 +3,7 @@ from . import views
 from django.contrib.auth import views as auth_views
 
 urlpatterns = [
-    path('login/', auth_views.LoginView.as_view(template_name='core/login.html'), name='login'),
+    path('login/', views.RateLimitedLoginView.as_view(template_name='core/login.html'), name='login'),
     path('logout/', auth_views.LogoutView.as_view(next_page='login'), name='logout'),
     path('', views.home, name='home'),
     path('processar-envio-batidas/', views.processar_envio_batidas, name='processar_envio_batidas'),
@@ -30,8 +30,7 @@ urlpatterns = [
     path('gerenciar-grupos/', views.gerenciar_grupos, name='gerenciar_grupos'),
     path('remover-ignorado/<str:tipo>/<int:id>/', views.remover_ignorado, name='remover_ignorado'),
     path('verificar-conflitos-grupo/', views.verificar_conflitos_grupo, name='verificar_conflitos_grupo'),
-    path('monitor-relogio/', views.monitor_relogio, name='monitor_relogio'),
-    path('monitor-relogio/limpar/', views.limpar_logs_relogio, name='limpar_logs_relogio'),
+    # Rotas de monitor_relogio via WebSocket desativadas por segurança.
     
     # Rotas do Painel de Standby / Inconsistências
     path('standby/', views.painel_standby, name='painel_standby'),

@@ -1,16 +1,41 @@
+import os
 from pathlib import Path
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-)3-n%&ge+zyi=mnexw00g6e)i1)prwfx5oo3vtk$4%25y*a3*#'
+# Carregamento seguro de variáveis de ambiente a partir de .env local (chmod 600, fora do Git)
+_env_file = BASE_DIR / '.env'
+if _env_file.exists():
+    with open(_env_file, 'r', encoding='utf-8') as _f:
+        for _line in _f:
+            _line = _line.strip()
+            if not _line or _line.startswith('#') or '=' not in _line:
+                continue
+            _k, _v = _line.split('=', 1)
+            os.environ.setdefault(_k.strip(), _v.strip().strip('"').strip("'"))
+
+# SECURITY: Chave criptográfica obrigatoriamente externa ao código-fonte
+SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY')
+if not SECRET_KEY:
+    raise RuntimeError("DJANGO_SECRET_KEY não configurada no ambiente ou arquivo .env.")
+
+# Chave Fernet para criptografia em repouso do token SIP na sessão
+SESSION_ENCRYPTION_KEY = os.environ.get('SESSION_ENCRYPTION_KEY')
+if not SESSION_ENCRYPTION_KEY:
+    raise RuntimeError("SESSION_ENCRYPTION_KEY não configurada no ambiente ou arquivo .env.")
 
 # SEGURANÇA: DEBUG desligado para produção
 DEBUG = False
 
-# Adicionamos seu IP público e o IP interno aqui
-ALLOWED_HOSTS = ['192.168.0.9', 'localhost', '127.0.0.1', '45.163.40.74', 'sistemasweb.taquarituba.sp.gov.br', '*']
+# Apenas hosts autorizados (sem wildcard '*')
+ALLOWED_HOSTS = [
+    'sistemasweb.taquarituba.sp.gov.br',
+    '192.168.0.9',
+    '45.163.40.74',
+    'localhost',
+    '127.0.0.1',
+]
 
 # Adicionamos origens confiáveis para que o Django aceite requisições (como o login) de acessos externos
 CSRF_TRUSTED_ORIGINS = [
@@ -64,7 +89,29 @@ MIDDLEWARE = [
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
-X_FRAME_OPTIONS = 'SAMEORIGIN'
+X_FRAME_OPTIONS = 'DENY'
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = 'same-origin'
+
+# Endurecimento de Sessão e Cookies
+_SECURE_COOKIES = os.environ.get('DJANGO_SECURE_COOKIES', '1') == '1'
+SESSION_COOKIE_SECURE = _SECURE_COOKIES
+CSRF_COOKIE_SECURE = _SECURE_COOKIES
+SESSION_COOKIE_HTTPONLY = True
+CSRF_COOKIE_HTTPONLY = False  # Necessário apenas se JS ler cookie; forms usam {% csrf_token %}
+SESSION_COOKIE_SAMESITE = 'Lax'
+CSRF_COOKIE_SAMESITE = 'Lax'
+SESSION_COOKIE_AGE = 14400  # 4 horas de inatividade máxima
+SESSION_SAVE_EVERY_REQUEST = True
+SESSION_EXPIRE_AT_BROWSER_CLOSE = True
+
+# Cache local para Rate Limiting de autenticação
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'LOCATION': 'conversor-afd-security-cache',
+    }
+}
 
 ROOT_URLCONF = 'configuracao.urls'
 
@@ -87,22 +134,29 @@ WSGI_APPLICATION = 'configuracao.wsgi.application'
 ASGI_APPLICATION = 'configuracao.asgi.application'
 
 # Database
+_DB_USER = os.environ.get('DB_USER', 'adminvm')
+_DB_PASSWORD = os.environ.get('DB_PASSWORD')
+if not _DB_PASSWORD:
+    raise RuntimeError("DB_PASSWORD não configurada no ambiente ou arquivo .env.")
+_DB_HOST = os.environ.get('DB_HOST', 'localhost')
+_DB_PORT = os.environ.get('DB_PORT', '3306')
+
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.mysql',
-        'NAME': 'conversor_afd_db',
-        'USER': 'adminvm',
-        'PASSWORD': '@Xj3xxyr4cjtqd6j',
-        'HOST': 'localhost',
-        'PORT': '3306',
+        'NAME': os.environ.get('DB_NAME', 'conversor_afd_db'),
+        'USER': _DB_USER,
+        'PASSWORD': _DB_PASSWORD,
+        'HOST': _DB_HOST,
+        'PORT': _DB_PORT,
     },
     'banco_teste': {
         'ENGINE': 'django.db.backends.mysql',
-        'NAME': 'conversor_afd_teste_db',
-        'USER': 'adminvm',
-        'PASSWORD': '@Xj3xxyr4cjtqd6j',
-        'HOST': 'localhost',
-        'PORT': '3306',
+        'NAME': os.environ.get('DB_TESTE_NAME', 'conversor_afd_teste_db'),
+        'USER': _DB_USER,
+        'PASSWORD': _DB_PASSWORD,
+        'HOST': _DB_HOST,
+        'PORT': _DB_PORT,
     }
 }
 
@@ -136,8 +190,12 @@ LOGIN_REDIRECT_URL = '/'
 LOGIN_URL = '/login/'
 
 # Configurações de Autenticação e Integração Fiorilli (SIPWebservices)
-FIORILLI_API_BASE_URL = 'http://taquaritubasp4.dcfiorilli.com.br:8080/sipwebservices/api'
-FIORILLI_ENTIDADE_CODIGO = '001'
+# TODO(security): Migrar FIORILLI_API_BASE_URL para HTTPS assim que o servidor SIP Fiorilli suportar TLS.
+FIORILLI_API_BASE_URL = os.environ.get(
+    'FIORILLI_API_BASE_URL',
+    'http://taquaritubasp4.dcfiorilli.com.br:8080/sipwebservices/api'
+)
+FIORILLI_ENTIDADE_CODIGO = os.environ.get('FIORILLI_ENTIDADE_CODIGO', '001')
 FIORILLI_API_TIMEOUT = 10
 
 AUTHENTICATION_BACKENDS = [

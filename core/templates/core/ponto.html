@@ -778,7 +778,14 @@
         const container = document.getElementById('toastContainer');
         const toast = document.createElement('div');
         toast.className = `toast toast-${type}`;
-        toast.innerHTML = `<span>${type === 'success' ? '✅' : '❌'}</span> <span>${message}</span>`;
+
+        const iconSpan = document.createElement('span');
+        iconSpan.textContent = type === 'success' ? '✅' : '❌';
+        const msgSpan = document.createElement('span');
+        msgSpan.textContent = String(message || '');
+        toast.appendChild(iconSpan);
+        toast.appendChild(document.createTextNode(' '));
+        toast.appendChild(msgSpan);
         container.appendChild(toast);
 
         setTimeout(() => {
@@ -805,8 +812,7 @@
         };
 
         const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]').value;
-        const iconOriginal = botao.innerHTML;
-        botao.innerHTML = '⏳';
+        botao.textContent = '⏳';
         botao.disabled = true;
 
         fetch('/ponto/salvar/', {
@@ -821,20 +827,20 @@
         .then(data => {
             botao.disabled = false;
             if (data.status === 'sucesso') {
-                botao.innerHTML = '✅';
+                botao.textContent = '✅';
                 showToast(`Ponto do dia ${tr.querySelector('.col-data-val').textContent.trim()} salvo com sucesso!`, 'success');
-                setTimeout(() => botao.innerHTML = '💾', 2000);
+                setTimeout(() => botao.textContent = '💾', 2000);
             } else {
-                botao.innerHTML = '❌';
+                botao.textContent = '❌';
                 showToast("Erro ao salvar: " + (data.mensagem || 'Falha ao processar.'), 'error');
-                setTimeout(() => botao.innerHTML = '💾', 2000);
+                setTimeout(() => botao.textContent = '💾', 2000);
             }
         })
         .catch(error => {
             botao.disabled = false;
-            botao.innerHTML = '❌';
+            botao.textContent = '❌';
             showToast("Erro de comunicação ao salvar ponto.", 'error');
-            setTimeout(() => botao.innerHTML = '💾', 2000);
+            setTimeout(() => botao.textContent = '💾', 2000);
         });
     }
 
@@ -850,7 +856,7 @@
         };
         const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]').value;
 
-        btn.innerHTML = '⏳ Processando...';
+        btn.textContent = '⏳ Processando...';
         btn.disabled = true;
 
         fetch('/ponto/atualizar-funcionario/', {
@@ -865,22 +871,22 @@
         .then(data => {
             btn.disabled = false;
             if (data.status === 'sucesso') {
-                btn.innerHTML = '✅ Alterações Salvas!';
+                btn.textContent = '✅ Alterações Salvas!';
                 btn.style.backgroundColor = '#15803d';
                 showToast("Dados cadastrais do servidor atualizados com sucesso!", 'success');
                 setTimeout(() => {
-                    btn.innerHTML = '💾 Salvar Alterações Cadastrais';
+                    btn.textContent = '💾 Salvar Alterações Cadastrais';
                     btn.style.backgroundColor = '#16a34a';
                 }, 2200);
             } else {
                 showToast("Erro ao atualizar dados: " + (data.mensagem || 'Falha ao salvar.'), 'error');
-                btn.innerHTML = '💾 Salvar Alterações Cadastrais';
+                btn.textContent = '💾 Salvar Alterações Cadastrais';
             }
         })
         .catch(error => {
             btn.disabled = false;
             showToast("Erro de conexão ao atualizar dados cadastrais.", 'error');
-            btn.innerHTML = '💾 Salvar Alterações Cadastrais';
+            btn.textContent = '💾 Salvar Alterações Cadastrais';
         });
     }
 </script>

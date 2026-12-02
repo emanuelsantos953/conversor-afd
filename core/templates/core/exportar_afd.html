@@ -106,17 +106,27 @@
             }
 
             // Bate na rota de listagem que você já tinha criado
-            fetch(`{% url 'listar_funcionarios' %}?q=${query}`)
+            fetch(`{% url 'listar_funcionarios' %}?q=${encodeURIComponent(query)}`)
             .then(response => response.json())
             .then(data => {
-                resultadosDiv.innerHTML = ''; 
+                resultadosDiv.replaceChildren();
                 
                 if (data.funcionarios.length > 0) {
                     resultadosDiv.style.display = 'block';
                     data.funcionarios.forEach(func => {
                         let item = document.createElement('div');
                         item.className = 'autocomplete-item';
-                        item.innerHTML = `<strong>${func.nome_completo}</strong> <span style="color:#777; font-size:12px;">(Matrícula: ${func.matricula})</span>`;
+
+                        const strongNome = document.createElement('strong');
+                        strongNome.textContent = func.nome_completo || '';
+                        item.appendChild(strongNome);
+                        item.appendChild(document.createTextNode(' '));
+
+                        const spanMat = document.createElement('span');
+                        spanMat.style.color = '#777';
+                        spanMat.style.fontSize = '12px';
+                        spanMat.textContent = `(Matrícula: ${func.matricula || ''})`;
+                        item.appendChild(spanMat);
                         
                         // O que acontece quando o usuário clica em um nome da lista
                         item.onclick = function() {
@@ -128,7 +138,11 @@
                     });
                 } else {
                     resultadosDiv.style.display = 'block';
-                    resultadosDiv.innerHTML = '<div class="autocomplete-item" style="color: red;">Nenhum funcionário encontrado.</div>';
+                    const vazio = document.createElement('div');
+                    vazio.className = 'autocomplete-item';
+                    vazio.style.color = 'red';
+                    vazio.textContent = 'Nenhum funcionário encontrado.';
+                    resultadosDiv.appendChild(vazio);
                 }
             });
         });

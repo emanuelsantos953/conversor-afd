@@ -7,6 +7,8 @@ b75/venv/
 *.sql
 *.zip
 scratch/
+.env
+.env.*
 atualizar_homologacao.sh
 promover_para_producao.sh
 

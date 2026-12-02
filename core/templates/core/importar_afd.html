@@ -85,7 +85,7 @@
                 return;
             }
 
-            btn.innerHTML = '🔍 Verificando conflitos...';
+            btn.textContent = '🔍 Verificando conflitos...';
             btn.disabled = true;
 
             const formData = new FormData(this);
@@ -99,9 +99,18 @@
 
                 if (data.conflitos && data.conflitos.length > 0) {
                     const nomes = data.conflitos.map(c => c.nome).slice(0, 5).join(', ') + (data.conflitos.length > 5 ? '...' : '');
-                    document.getElementById('conflitoTexto').innerHTML = `Encontramos <strong>${data.conflitos.length}</strong> funcionários que já pertencem a outros grupos (ex: ${nomes}).<br><br>O que deseja fazer?`;
+                    const conflitoEl = document.getElementById('conflitoTexto');
+                    conflitoEl.replaceChildren();
+                    conflitoEl.appendChild(document.createTextNode('Encontramos '));
+                    const strongTotal = document.createElement('strong');
+                    strongTotal.textContent = String(data.conflitos.length);
+                    conflitoEl.appendChild(strongTotal);
+                    conflitoEl.appendChild(document.createTextNode(` funcionários que já pertencem a outros grupos (ex: ${nomes}).`));
+                    conflitoEl.appendChild(document.createElement('br'));
+                    conflitoEl.appendChild(document.createElement('br'));
+                    conflitoEl.appendChild(document.createTextNode('O que deseja fazer?'));
                     document.getElementById('conflitoModal').style.display = 'flex';
-                    btn.innerHTML = 'Processar Batidas';
+                    btn.textContent = 'Processar Batidas';
                     btn.disabled = false;
                 } else {
                     finalizarSubmissao();

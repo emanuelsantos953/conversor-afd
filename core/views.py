@@ -5,7 +5,11 @@ import json
 import time 
 import unicodedata
 import logging
+import re
 from django.contrib.auth.decorators import login_required, user_passes_test
+from django.contrib.auth import views as auth_views
+from django.core.cache import cache
+from django.views.decorators.http import require_http_methods, require_POST
 from django.contrib.auth.models import User, Group
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
@@ -24,92 +28,235 @@ import calendar
 logger = logging.getLogger(__name__)
 
 # ==========================================
-# CONTROLE DE ACESSOS E MENU PRINCIPAL
+# CONTROLE DE ACESSOS, RATE LIMITING E MENU PRINCIPAL
 # ==========================================
 
+class RateLimitedLoginView(auth_views.LoginView):
+    """
+    LoginView com proteção contra força bruta (rate limiting por IP e por IP+usuário).
+    Bloqueia temporariamente por 15 minutos após excesso de tentativas falhas.
+    """
+    template_name = 'core/login.html'
+    MAX_TENTATIVAS_USUARIO = 6
+    MAX_TENTATIVAS_IP = 15
+    JANELA_BLOQUEIO_SEG = 900  # 15 minutos
+
+    def _obter_ip_cliente(self, request):
+        ip = request.META.get('HTTP_X_REAL_IP') or request.META.get('REMOTE_ADDR') or 'unknown'
+        return str(ip).strip()[:64]
+
+    def _chaves_cache(self, request, username=''):
+        ip = self._obter_ip_cliente(request)
+        user_clean = str(username or '').strip().lower()[:150]
+        return f"login_fail_ip:{ip}", f"login_fail_user:{ip}:{user_clean}"
+
+    def post(self, request, *args, **kwargs):
+        username = request.POST.get('username', '')
+        key_ip, key_user = self._chaves_cache(request, username)
+
+        falhas_ip = cache.get(key_ip, 0)
+        falhas_user = cache.get(key_user, 0) if username else 0
+
+        if falhas_ip >= self.MAX_TENTATIVAS_IP or falhas_user >= self.MAX_TENTATIVAS_USUARIO:
+            logger.warning(
+                "[Segurança Login] Bloqueio temporário por excesso de tentativas falhas (IP=%s, user=%s).",
+                self._obter_ip_cliente(request),
+                str(username).strip().lower()[:60],
+            )
+            form = self.get_form()
+            form.add_error(
+                None,
+                "Muitas tentativas de acesso falhas. Por segurança, aguarde 15 minutos e tente novamente."
+            )
+            response = self.render_to_response(self.get_context_data(form=form), status=429)
+            response['Cache-Control'] = 'no-store'
+            return response
+
+        return super().post(request, *args, **kwargs)
+
+    def form_invalid(self, form):
+        username = self.request.POST.get('username', '')
+        key_ip, key_user = self._chaves_cache(self.request, username)
+
+        cache.set(key_ip, cache.get(key_ip, 0) + 1, self.JANELA_BLOQUEIO_SEG)
+        if username:
+            cache.set(key_user, cache.get(key_user, 0) + 1, self.JANELA_BLOQUEIO_SEG)
+
+        response = super().form_invalid(form)
+        response['Cache-Control'] = 'no-store'
+        return response
+
+    def form_valid(self, form):
+        username = form.get_user().username
+        _, key_user = self._chaves_cache(self.request, username)
+        cache.delete(key_user)
+        return super().form_valid(form)
+
 def eh_emanuel_santos(user):
-    """Verifica se o usuário autenticado é estritamente 'emanuel.santos'."""
-    return user.is_authenticated and user.username.strip().lower() == 'emanuel.santos'
+    """Verifica se o usuário autenticado é o administrador master ('emanuel.santos')."""
+    return user.is_authenticated and user.is_active and user.username.strip().lower() == 'emanuel.santos'
+
+def eh_administrador(user):
+    """Verifica se o usuário autenticado possui privilégios de administrador."""
+    return user.is_authenticated and user.is_active and (user.is_superuser or eh_emanuel_santos(user))
 
 def verificar_acesso_avancado(request):
     """
-    Bloqueia o acesso caso o usuário não seja 'emanuel.santos'.
+    Bloqueia o acesso caso o usuário não seja administrador.
     Redireciona para a página inicial com aviso de restrição.
     """
-    if not eh_emanuel_santos(request.user):
-        messages.error(request, "Acesso restrito: somente o usuário 'emanuel.santos' possui permissão para acessar esta área.")
+    if not eh_administrador(request.user):
+        messages.error(request, "Acesso restrito: somente administradores possuem permissão para acessar esta área.")
         return redirect('home')
     return None
 
-# Regra de segurança: Só superusuários (como o adminvm) podem acessar
+# Regra de segurança: Só administradores podem acessar
 def is_admin(user):
-    return user.is_superuser
+    return eh_administrador(user)
 
-@user_passes_test(is_admin)
+SIP_USERNAME_REGEX = re.compile(r'^[a-z0-9._-]{2,150}$')
+
+@login_required
+@require_http_methods(["GET", "POST"])
 def gerenciar_usuarios(request):
+    """
+    Gestão de Administradores (integrada ao login SIP Fiorilli).
+    Acesso exclusivo do administrador master ('emanuel.santos').
+    """
+    if not eh_emanuel_santos(request.user):
+        messages.error(request, "Acesso restrito: somente o usuário 'emanuel.santos' possui permissão para gerenciar administradores.")
+        if eh_administrador(request.user):
+            return redirect('listar_funcionarios')
+        return redirect('home')
+
     if request.method == 'POST':
-        acao = request.POST.get('acao', 'novo')
-        username = request.POST.get('username')
-        senha = request.POST.get('senha')
-        acesso_conversor = request.POST.get('acesso_conversor') == 'on'
+        acao = (request.POST.get('acao') or '').strip()
 
         # ==========================================
-        # MODO EDIÇÃO DE USUÁRIO
+        # ALTERNAR PRIVILÉGIO DE ADMINISTRADOR
         # ==========================================
-        if acao == 'editar':
-            user_id = request.POST.get('user_id')
-            usuario_edit = get_object_or_404(User, id=user_id)
-            
+        if acao == 'toggle_admin':
+            user_id = (request.POST.get('user_id') or '').strip()
+            tornar_admin = request.POST.get('tornar_admin') == '1'
+
+            if not user_id.isdigit():
+                messages.error(request, 'Identificador de usuário inválido.')
+                return redirect('gerenciar_usuarios')
+
+            usuario_alvo = get_object_or_404(User, id=int(user_id))
+            username_alvo = usuario_alvo.username.strip().lower()
+
+            if username_alvo == 'emanuel.santos' or usuario_alvo.id == request.user.id:
+                messages.error(request, 'Não é permitido alterar o perfil do administrador principal.')
+                return redirect('gerenciar_usuarios')
+
+            usuario_alvo.is_superuser = tornar_admin
+            usuario_alvo.is_staff = tornar_admin
+            usuario_alvo.save(update_fields=['is_superuser', 'is_staff'])
+
             grupo_conv, _ = Group.objects.get_or_create(name='Conversor')
-            
-            # Atualiza os acessos ao conversor
-            if acesso_conversor: 
-                usuario_edit.groups.add(grupo_conv)
-            else: 
-                usuario_edit.groups.remove(grupo_conv)
-            
-            # Atualiza a senha APENAS se o campo não estiver em branco
-            if senha:
-                try:
-                    validate_password(senha, usuario_edit)
-                    usuario_edit.set_password(senha)
-                except ValidationError as e:
-                    for error in e.messages:
-                        messages.error(request, f'Erro na senha: {error}')
-                    return redirect('gerenciar_usuarios')
-            
-            usuario_edit.save()
-                
-            messages.success(request, f'Dados de {usuario_edit.username} atualizados!')
+            usuario_alvo.groups.add(grupo_conv)
+
+            perfil_label = 'Administrador' if tornar_admin else 'Operador Padrão'
+            logger.info(
+                "[Gestão de Administradores] '%s' alterou o perfil de '%s' para %s.",
+                request.user.username,
+                usuario_alvo.username,
+                perfil_label,
+            )
+            messages.success(
+                request,
+                f"Perfil de '{usuario_alvo.username}' atualizado para {perfil_label} com sucesso!"
+            )
             return redirect('gerenciar_usuarios')
 
         # ==========================================
-        # MODO CRIAÇÃO DE USUÁRIO NOVO
+        # PRÉ-CADASTRAR / AUTORIZAR USUÁRIO SIP
         # ==========================================
-        elif acao == 'novo':
-            if User.objects.filter(username=username).exists():
-                messages.error(request, f'O usuário {username} já existe!')
-            else:
-                user = User(username=username)
-                try:
-                    validate_password(senha, user)
-                    user.set_password(senha)
-                    user.save()
-                    
-                    if acesso_conversor:
-                        grupo_conv, _ = Group.objects.get_or_create(name='Conversor')
-                        user.groups.add(grupo_conv)
-                        
-                    messages.success(request, f'Usuário {username} criado com sucesso!')
-                except ValidationError as e:
-                    for error in e.messages:
-                        messages.error(request, f'Erro na senha: {error}')
-                        
+        elif acao == 'pre_cadastrar_sip':
+            username_raw = (request.POST.get('username') or '').strip().lower()
+            tornar_admin = request.POST.get('tornar_admin') == 'on'
+
+            if not SIP_USERNAME_REGEX.match(username_raw):
+                messages.error(
+                    request,
+                    'Login SIP inválido. Use apenas letras, números, ponto (.), hífen (-) ou sublinhado (_), entre 2 e 150 caracteres.'
+                )
                 return redirect('gerenciar_usuarios')
 
-    usuarios = list(User.objects.all().prefetch_related('groups'))
+            if username_raw == 'emanuel.santos':
+                messages.error(request, "O usuário 'emanuel.santos' já é o administrador principal.")
+                return redirect('gerenciar_usuarios')
 
-    return render(request, 'core/gerenciar_usuarios.html', {'usuarios': usuarios})
+            usuario_existente = User.objects.filter(username__iexact=username_raw).first()
+            grupo_conv, _ = Group.objects.get_or_create(name='Conversor')
+
+            if usuario_existente:
+                usuario_existente.is_superuser = tornar_admin
+                usuario_existente.is_staff = tornar_admin
+                usuario_existente.is_active = True
+                usuario_existente.save(update_fields=['is_superuser', 'is_staff', 'is_active'])
+                usuario_existente.groups.add(grupo_conv)
+
+                perfil_label = 'Administrador' if tornar_admin else 'Operador Padrão'
+                logger.info(
+                    "[Gestão de Administradores] '%s' atualizou usuário existente '%s' para %s.",
+                    request.user.username,
+                    usuario_existente.username,
+                    perfil_label,
+                )
+                messages.success(
+                    request,
+                    f"Usuário SIP '{usuario_existente.username}' já existia e foi atualizado para {perfil_label}."
+                )
+            else:
+                novo_usuario = User(
+                    username=username_raw,
+                    is_active=True,
+                    is_superuser=tornar_admin,
+                    is_staff=tornar_admin,
+                )
+                # Sem senha local: o usuário será autenticado obrigatoriamente pelo SIP Fiorilli
+                novo_usuario.set_unusable_password()
+                novo_usuario.save()
+                novo_usuario.groups.add(grupo_conv)
+
+                perfil_label = 'Administrador' if tornar_admin else 'Operador Padrão'
+                logger.info(
+                    "[Gestão de Administradores] '%s' pré-cadastrou usuário SIP '%s' como %s.",
+                    request.user.username,
+                    novo_usuario.username,
+                    perfil_label,
+                )
+                messages.success(
+                    request,
+                    f"Usuário SIP '{novo_usuario.username}' pré-cadastrado como {perfil_label}! "
+                    f"O acesso será ativado automaticamente quando ele entrar com o login e senha do SIP."
+                )
+
+            return redirect('gerenciar_usuarios')
+
+        else:
+            messages.error(request, 'Ação não reconhecida.')
+            return redirect('gerenciar_usuarios')
+
+    usuarios = list(
+        User.objects.all()
+        .prefetch_related('groups')
+        .order_by('-is_superuser', 'username')
+    )
+    total_admins = sum(1 for u in usuarios if u.is_superuser or u.username.strip().lower() == 'emanuel.santos')
+    total_operadores = len(usuarios) - total_admins
+
+    response = render(request, 'core/gerenciar_usuarios.html', {
+        'usuarios': usuarios,
+        'total_usuarios': len(usuarios),
+        'total_admins': total_admins,
+        'total_operadores': total_operadores,
+    })
+    response['Cache-Control'] = 'no-cache, no-store, must-revalidate, max-age=0'
+    response['Pragma'] = 'no-cache'
+    return response
 
 def calcular_periodo_mes_anterior():
     """Calcula automaticamente as datas do primeiro e último dia do mês imediatamente anterior."""
@@ -130,7 +277,7 @@ def calcular_periodo_mes_anterior():
 @login_required
 def home(request):
     data_inicio_padrao, data_fim_padrao = calcular_periodo_mes_anterior()
-    pode_acessar_conversor = eh_emanuel_santos(request.user)
+    pode_acessar_conversor = eh_administrador(request.user)
 
     # Formatações amigáveis (ex: 01/07/2026 a 31/07/2026)
     dt_ini_obj = datetime.strptime(data_inicio_padrao, '%Y-%m-%d').date()
@@ -1438,38 +1585,40 @@ def listar_funcionarios(request):
         'total_historico': total_historico,
         'total_ignorados': total_ignorados,
         'funcionarios_iniciais': funcionarios_iniciais,
+        'eh_master_admin': eh_emanuel_santos(request.user),
     })
 
 @login_required
+@require_POST
 def atualizar_funcionario(request):
-    if request.method == 'POST':
-        try:
-            dados = json.loads(request.body)
-            funcionario_id = dados.get('funcionario_id')
-            
-            funcionario = Funcionario.objects.get(id=funcionario_id)
-            funcionario.matricula = dados.get('matricula')
-            funcionario.nome_completo = dados.get('nome')
-            funcionario.pis = dados.get('pis')
-            funcionario.cpf = dados.get('cpf')
-            
-            # Atualiza os grupos
-            nomes_grupos = [g.strip() for g in dados.get('grupo', '').split(',') if g.strip()]
-            grupos_objs = []
-            for nome in nomes_grupos:
-                g, _ = Grupo.objects.get_or_create(nome=nome)
-                grupos_objs.append(g)
-            
-            funcionario.grupos.set(grupos_objs)
-            funcionario.save()
-            
-            return JsonResponse({'status': 'sucesso'})
-        except IntegrityError as e:
-            return JsonResponse({'status': 'erro', 'mensagem': 'Matrícula, PIS ou CPF já cadastrados para outro funcionário.'})
-        except Exception as e:
-            return JsonResponse({'status': 'erro', 'mensagem': str(e)})
-            
-    return JsonResponse({'status': 'invalido'})
+    if not eh_administrador(request.user):
+        return JsonResponse({'status': 'erro', 'mensagem': 'Acesso restrito a administradores.'}, status=403)
+    try:
+        dados = json.loads(request.body)
+        funcionario_id = dados.get('funcionario_id')
+        
+        funcionario = get_object_or_404(Funcionario, id=funcionario_id)
+        funcionario.matricula = str(dados.get('matricula') or '').strip()
+        funcionario.nome_completo = str(dados.get('nome') or '').strip()
+        funcionario.pis = str(dados.get('pis') or '').strip()
+        funcionario.cpf = str(dados.get('cpf') or '').strip()
+        
+        # Atualiza os grupos
+        nomes_grupos = [g.strip() for g in str(dados.get('grupo', '')).split(',') if g.strip()]
+        grupos_objs = []
+        for nome in nomes_grupos:
+            g, _ = Grupo.objects.get_or_create(nome=nome)
+            grupos_objs.append(g)
+        
+        funcionario.grupos.set(grupos_objs)
+        funcionario.save()
+        
+        return JsonResponse({'status': 'sucesso'})
+    except IntegrityError:
+        return JsonResponse({'status': 'erro', 'mensagem': 'Matrícula, PIS ou CPF já cadastrados para outro funcionário.'}, status=400)
+    except Exception as e:
+        logger.error("Erro ao atualizar funcionário: %s", e)
+        return JsonResponse({'status': 'erro', 'mensagem': 'Erro interno ao atualizar funcionário.'}, status=500)
 
 
 # ==========================================
@@ -1478,11 +1627,20 @@ def atualizar_funcionario(request):
 
 @login_required
 def ver_ponto(request, funcionario_id):
-    funcionario = Funcionario.objects.get(id=funcionario_id)
+    bloqueio = verificar_acesso_avancado(request)
+    if bloqueio:
+        return bloqueio
+
+    funcionario = get_object_or_404(Funcionario, id=funcionario_id)
 
     hoje = date.today()
-    ano = int(request.GET.get('ano', hoje.year))
-    mes = int(request.GET.get('mes', hoje.month))
+    try:
+        ano = int(request.GET.get('ano', hoje.year))
+        mes = int(request.GET.get('mes', hoje.month))
+        if not (2000 <= ano <= 2100 and 1 <= mes <= 12):
+            raise ValueError
+    except (TypeError, ValueError):
+        ano, mes = hoje.year, hoje.month
 
     _, num_dias = calendar.monthrange(ano, mes)
 
@@ -1516,40 +1674,43 @@ def ver_ponto(request, funcionario_id):
         'meses': range(1, 13),
         'dias_do_mes': dias_do_mes,
     }
-    return render(request, 'core/ponto.html', contexto)
+    response = render(request, 'core/ponto.html', contexto)
+    response['Cache-Control'] = 'no-cache, no-store, must-revalidate, max-age=0'
+    return response
 
 @login_required
+@require_POST
 def salvar_ponto(request):
-    if request.method == 'POST':
-        try:
-            dados = json.loads(request.body)
-            funcionario_id = dados.get('funcionario_id')
-            data_iso = dados.get('data')
+    if not eh_administrador(request.user):
+        return JsonResponse({'status': 'erro', 'mensagem': 'Acesso restrito a administradores.'}, status=403)
+    try:
+        dados = json.loads(request.body)
+        funcionario_id = dados.get('funcionario_id')
+        data_iso = dados.get('data')
 
-            def limpar_hora(hora):
-                return hora if hora else None
+        def limpar_hora(hora):
+            return hora if hora else None
 
-            funcionario = Funcionario.objects.get(id=funcionario_id)
+        funcionario = get_object_or_404(Funcionario, id=funcionario_id)
 
-            RegistroPonto.objects.update_or_create(
-                funcionario=funcionario,
-                data=data_iso,
-                defaults={
-                    'dia_semana': dados.get('dia_semana'),
-                    'entrada_1': limpar_hora(dados.get('e1')),
-                    'saida_1': limpar_hora(dados.get('s1')),
-                    'entrada_2': limpar_hora(dados.get('e2')),
-                    'saida_2': limpar_hora(dados.get('s2')),
-                    'entrada_3': limpar_hora(dados.get('e3')),
-                    'saida_3': limpar_hora(dados.get('s3')),
-                    'editado_manualmente': True,
-                }
-            )
-            return JsonResponse({'status': 'sucesso'})
-        except Exception as e:
-            return JsonResponse({'status': 'erro', 'mensagem': str(e)})
-
-    return JsonResponse({'status': 'invalido'})
+        RegistroPonto.objects.update_or_create(
+            funcionario=funcionario,
+            data=data_iso,
+            defaults={
+                'dia_semana': dados.get('dia_semana'),
+                'entrada_1': limpar_hora(dados.get('e1')),
+                'saida_1': limpar_hora(dados.get('s1')),
+                'entrada_2': limpar_hora(dados.get('e2')),
+                'saida_2': limpar_hora(dados.get('s2')),
+                'entrada_3': limpar_hora(dados.get('e3')),
+                'saida_3': limpar_hora(dados.get('s3')),
+                'editado_manualmente': True,
+            }
+        )
+        return JsonResponse({'status': 'sucesso'})
+    except Exception as e:
+        logger.error("Erro ao salvar ponto manual: %s", e)
+        return JsonResponse({'status': 'erro', 'mensagem': 'Erro interno ao salvar ponto.'}, status=500)
 
 
 def eh_batida_duplicada(nova_hora, batidas_existentes, tolerancia_segundos=120):
@@ -1709,16 +1870,20 @@ def importar_afd(request):
     return render(request, 'core/importar_afd.html')
 
 @login_required
+@require_POST
 def ignorar_pis(request):
-    if request.method == 'POST':
-        try:
-            dados = json.loads(request.body)
-            pis = dados.get('pis')
-            PisIgnorado.objects.get_or_create(pis=pis)
-            return JsonResponse({'status': 'sucesso'})
-        except Exception as e:
-            return JsonResponse({'status': 'erro'})
-    return JsonResponse({'status': 'invalido'})
+    if not eh_administrador(request.user):
+        return JsonResponse({'status': 'erro', 'mensagem': 'Acesso restrito a administradores.'}, status=403)
+    try:
+        dados = json.loads(request.body)
+        pis = ''.join(c for c in str(dados.get('pis') or '') if c.isdigit())
+        if not pis or len(pis) > 11:
+            return JsonResponse({'status': 'erro', 'mensagem': 'PIS inválido.'}, status=400)
+        PisIgnorado.objects.get_or_create(pis=pis)
+        return JsonResponse({'status': 'sucesso'})
+    except Exception as e:
+        logger.error("Erro ao ignorar PIS: %s", e)
+        return JsonResponse({'status': 'erro'}, status=500)
 
 @login_required
 def exportar_afd(request):
@@ -1883,10 +2048,10 @@ def sincronizar_servidores_fiorilli(request):
     Confere a lista completa de trabalhadores ativos da entidade com a base local
     e importa automaticamente quaisquer servidores faltantes ou atualiza dados vazios.
     """
-    if not eh_emanuel_santos(request.user):
+    if not eh_administrador(request.user):
         return JsonResponse({
             'sucesso': False,
-            'erro': 'Acesso restrito: somente o usuário emanuel.santos possui permissão para sincronizar servidores.'
+            'erro': 'Acesso restrito: somente administradores possuem permissão para sincronizar servidores.'
         }, status=403)
 
     fiorilli_svc = FiorilliService.from_request(request)
@@ -2374,16 +2539,20 @@ def importar_planilha(request):
     return render(request, 'core/importar_planilha.html')
 
 @login_required
+@require_POST
 def ignorar_matricula(request):
-    if request.method == 'POST':
-        try:
-            dados = json.loads(request.body)
-            matricula = dados.get('matricula')
-            MatriculaIgnorada.objects.get_or_create(matricula=matricula)
-            return JsonResponse({'status': 'sucesso'})
-        except Exception as e:
-            return JsonResponse({'status': 'erro'})
-    return JsonResponse({'status': 'invalido'})
+    if not eh_administrador(request.user):
+        return JsonResponse({'status': 'erro', 'mensagem': 'Acesso restrito a administradores.'}, status=403)
+    try:
+        dados = json.loads(request.body)
+        matricula = str(dados.get('matricula') or '').strip()
+        if not matricula or len(matricula) > 20:
+            return JsonResponse({'status': 'erro', 'mensagem': 'Matrícula inválida.'}, status=400)
+        MatriculaIgnorada.objects.get_or_create(matricula=matricula)
+        return JsonResponse({'status': 'sucesso'})
+    except Exception as e:
+        logger.error("Erro ao ignorar matrícula: %s", e)
+        return JsonResponse({'status': 'erro'}, status=500)
 
 @login_required
 def cadastro_ignorados(request):
@@ -2455,6 +2624,7 @@ def gerenciar_grupos(request):
     return render(request, 'core/gerenciar_grupos.html', {'grupos': grupos})
 
 @login_required
+@require_POST
 def remover_ignorado(request, tipo, id):
     bloqueio = verificar_acesso_avancado(request)
     if bloqueio:
@@ -2547,10 +2717,13 @@ def monitor_relogio(request):
     return render(request, 'core/monitor_relogio.html', {'logs': logs})
 
 @login_required
+@require_POST
 def limpar_logs_relogio(request):
-    if request.method == 'POST':
-        LogRelogio.objects.all().delete()
-    return redirect('monitor_relogio')
+    bloqueio = verificar_acesso_avancado(request)
+    if bloqueio:
+        return bloqueio
+    LogRelogio.objects.all().delete()
+    return redirect('listar_funcionarios')
 
 # ==========================================
 # PAINEL DE STANDBY E INCONSISTÊNCIAS DE PONTO
@@ -2830,6 +3003,7 @@ def reprocessar_standby(request):
     return redirect('painel_standby')
 
 @login_required
+@require_POST
 def descartar_standby(request, id):
     """Descarta uma batida individual de standby."""
     bloqueio = verificar_acesso_avancado(request)

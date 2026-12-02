@@ -35,10 +35,12 @@ class FiorilliService:
 
     @classmethod
     def from_request(cls, request) -> 'FiorilliService':
-        """Instancia o serviço a partir da sessão ativa do operador logado."""
+        """Instancia o serviço descriptografando em memória o token SIP da sessão ativa."""
+        from .fiorilli_auth import descriptografar_token_sip
         token = None
         if request and hasattr(request, 'session'):
-            token = request.session.get('fiorilli_auth_token')
+            token_enc = request.session.get('fiorilli_auth_token')
+            token = descriptografar_token_sip(token_enc)
         return cls(auth_token=token)
 
     def _get_headers(self) -> Dict[str, str]:

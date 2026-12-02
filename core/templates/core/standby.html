@@ -553,9 +553,12 @@
                                     </button>
                                 </form>
 
-                                <a href="{% url 'descartar_standby' b.id %}" class="btn-act btn-descartar" title="Descartar esta batida" onclick="return confirm('Deseja descartar esta marcação de ponto?');">
-                                    ✖
-                                </a>
+                                <form action="{% url 'descartar_standby' b.id %}" method="post" style="display: inline;">
+                                    {% csrf_token %}
+                                    <button type="submit" class="btn-act btn-descartar" title="Descartar esta batida">
+                                        ✖
+                                    </button>
+                                </form>
                             </div>
                             {% else %}
                                 <span style="font-size: 12px; color: #94a3b8;">Resolvido em {{ b.data_resolucao|date:"d/m/Y H:i" }}</span>

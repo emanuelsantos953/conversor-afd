@@ -2,11 +2,44 @@ import base64
 import logging
 import urllib.request
 import urllib.error
+from typing import Optional
+from cryptography.fernet import Fernet, InvalidToken
 from django.contrib.auth.backends import BaseBackend
 from django.contrib.auth.models import User, Group
 from django.conf import settings
 
 logger = logging.getLogger(__name__)
+
+_FERNET_PREFIX = "enc:"
+
+def _obter_fernet() -> Fernet:
+    key = getattr(settings, 'SESSION_ENCRYPTION_KEY', None)
+    if not key:
+        raise RuntimeError("SESSION_ENCRYPTION_KEY não configurada.")
+    return Fernet(key.encode('ascii') if isinstance(key, str) else key)
+
+def criptografar_token_sip(token_plain: str) -> str:
+    """Criptografa o token Basic Auth do SIP com Fernet (AES-CBC + HMAC) antes de salvar na sessão."""
+    if not token_plain:
+        return ""
+    if str(token_plain).startswith(_FERNET_PREFIX):
+        return str(token_plain)
+    token_enc = _obter_fernet().encrypt(str(token_plain).encode('utf-8')).decode('ascii')
+    return f"{_FERNET_PREFIX}{token_enc}"
+
+def descriptografar_token_sip(token_armazenado: Optional[str]) -> Optional[str]:
+    """Descriptografa o token SIP armazenado na sessão. Fail-closed se inválido/corrompido."""
+    if not token_armazenado or not isinstance(token_armazenado, str):
+        return None
+    if not token_armazenado.startswith(_FERNET_PREFIX):
+        # Rejeita tokens legados em Base64 não criptografado (força novo login seguro)
+        return None
+    try:
+        raw = token_armazenado[len(_FERNET_PREFIX):].encode('ascii')
+        return _obter_fernet().decrypt(raw).decode('utf-8')
+    except (InvalidToken, ValueError, Exception):
+        logger.warning("[Fiorilli Auth] Token SIP na sessão inválido ou expirado; exigindo reautenticação.")
+        return None
 
 class FiorilliBackend(BaseBackend):
     """
@@ -92,15 +125,18 @@ class FiorilliBackend(BaseBackend):
 
             user.save()
 
+            # Criptografa o token SIP antes de anexar/gravar na sessão (nunca salva Base64 puro em disco/BD)
+            token_criptografado = criptografar_token_sip(token)
+
             # Anexa atributos temporários ao objeto user para persistir no signal pós-login
-            user._fiorilli_token = token
+            user._fiorilli_token = token_criptografado
             user._fiorilli_entidade = entidade
 
             # Vincula dados do operador autenticado na sessão HTTP (para envio futuro de ponto)
             if request and hasattr(request, 'session'):
                 request.session['fiorilli_autenticado'] = True
                 request.session['fiorilli_usuario'] = username_clean
-                request.session['fiorilli_auth_token'] = token
+                request.session['fiorilli_auth_token'] = token_criptografado
                 request.session['fiorilli_entidade'] = entidade
 
             logger.info(f"[Fiorilli Auth] Usuário '{username_clean}' autenticado com sucesso via API Fiorilli!")
@@ -129,10 +165,11 @@ def ao_logar_persistir_fiorilli_token(sender, request, user, **kwargs):
         token = request.session.get('fiorilli_auth_token')
 
     if token and hasattr(request, 'session'):
+        token_seguro = criptografar_token_sip(token)
         request.session['fiorilli_autenticado'] = True
         request.session['fiorilli_usuario'] = user.username
-        request.session['fiorilli_auth_token'] = token
+        request.session['fiorilli_auth_token'] = token_seguro
         request.session['fiorilli_entidade'] = getattr(user, '_fiorilli_entidade', '001')
         request.session.modified = True
-        logger.info(f"[Fiorilli Auth] Token da Fiorilli persistido com sucesso na sessão de '{user.username}'.")
+        logger.info(f"[Fiorilli Auth] Token SIP criptografado persistido na sessão de '{user.username}'.")
 
