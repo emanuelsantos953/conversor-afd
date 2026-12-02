@@ -200,7 +200,7 @@ FIORILLI_API_BASE_URL = os.environ.get(
     'http://taquaritubasp4.dcfiorilli.com.br:8080/sipwebservices/api'
 )
 FIORILLI_ENTIDADE_CODIGO = os.environ.get('FIORILLI_ENTIDADE_CODIGO', '001')
-FIORILLI_API_TIMEOUT = 10
+FIORILLI_API_TIMEOUT = 20
 
 AUTHENTICATION_BACKENDS = [
     'core.fiorilli_auth.FiorilliBackend',

@@ -31,7 +31,7 @@ class FiorilliService:
             'http://taquaritubasp4.dcfiorilli.com.br:8080/sipwebservices/api'
         ).rstrip('/')
         self.entidade = str(getattr(settings, 'FIORILLI_ENTIDADE_CODIGO', '001')).zfill(3)
-        self.timeout = getattr(settings, 'FIORILLI_API_TIMEOUT', 10)
+        self.timeout = getattr(settings, 'FIORILLI_API_TIMEOUT', 20)
 
         if auth_token:
             self.auth_token = auth_token
@@ -250,32 +250,37 @@ class FiorilliService:
         }
 
         data_bytes = json.dumps(payload).encode('utf-8')
-        req = urllib.request.Request(url, data=data_bytes, headers=self._get_headers(), method='POST')
 
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                status = resp.getcode()
-                body = resp.read().decode('utf-8')
-                if status in (200, 201):
-                    res_id = None
-                    try:
-                        res_id = int(body.strip())
-                    except Exception:
-                        pass
-                    return True, "Batida registrada com sucesso no SIP Fiorilli.", res_id
-                return False, f"HTTP {status}: {body[:150]}", None
-        except urllib.error.HTTPError as e:
+        for tentativa in range(2):
+            req = urllib.request.Request(url, data=data_bytes, headers=self._get_headers(), method='POST')
             try:
-                err_body = e.read().decode('utf-8')
-            except Exception:
-                err_body = str(e.reason)
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    status = resp.getcode()
+                    body = resp.read().decode('utf-8')
+                    if status in (200, 201):
+                        res_id = None
+                        try:
+                            res_id = int(body.strip())
+                        except Exception:
+                            pass
+                        return True, "Batida registrada com sucesso no SIP Fiorilli.", res_id
+                    return False, f"HTTP {status}: {body[:150]}", None
+            except urllib.error.HTTPError as e:
+                try:
+                    err_body = e.read().decode('utf-8')
+                except Exception:
+                    err_body = str(e.reason)
 
-            # Tratamento de batida já existente
-            if "já cadastrada" in err_body.lower() or "duplicad" in err_body.lower():
-                return True, "Marcação já cadastrada no sistema da Fiorilli (ignorado duplicata).", None
-            return False, f"Erro HTTP {e.code}: {err_body[:150]}", None
-        except Exception as e:
-            return False, f"Falha de comunicação: {str(e)}", None
+                # Tratamento de batida já existente
+                if "já cadastrada" in err_body.lower() or "duplicad" in err_body.lower():
+                    return True, "Marcação já cadastrada no sistema da Fiorilli (ignorado duplicata).", None
+                return False, f"Erro HTTP {e.code}: {err_body[:150]}", None
+            except (TimeoutError, urllib.error.URLError) as e:
+                if tentativa == 0 and "timed out" in str(e).lower():
+                    continue
+                return False, f"Falha de comunicação: {str(e)}", None
+            except Exception as e:
+                return False, f"Falha de comunicação: {str(e)}", None
 
     def consultar_trabalhadores_ativos(self, max_registros: int = 200, start: int = 0) -> Tuple[bool, List[Dict[str, Any]], str]:
         """Consulta os trabalhadores ativos da entidade no SIP Fiorilli."""
