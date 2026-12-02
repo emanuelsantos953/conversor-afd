@@ -1,9 +1,35 @@
 import os
 import re
+import zipfile
 from datetime import datetime, date, time
 from typing import List, Dict, Tuple, Optional
 import pandas as pd
 from .validator import clean_digits, detect_identifier_type, is_matricula_candidate, validate_cpf
+
+MAX_ZIP_ENTRIES = 200
+MAX_ZIP_UNCOMPRESSED_BYTES = 100 * 1024 * 1024  # 100 MB máximo descomprimido
+
+
+def _validar_zip_seguro(file_path: str) -> None:
+    """Protege contra ZIP bombs e path traversal em arquivos .xlsx (formato ZIP/XML)."""
+    try:
+        if not zipfile.is_zipfile(file_path):
+            return
+    except Exception:
+        return
+
+    with zipfile.ZipFile(file_path, 'r') as zf:
+        infos = zf.infolist()
+        if len(infos) > MAX_ZIP_ENTRIES:
+            raise ValueError("Arquivo Excel rejeitado: excesso de entradas internas (proteção contra ZIP bomb).")
+        total_uncompressed = 0
+        for info in infos:
+            nome = info.filename
+            if nome.startswith('/') or nome.startswith('\\') or '..' in nome.split('/') or '..' in nome.split('\\'):
+                raise ValueError("Arquivo Excel rejeitado: caminho interno inválido detectado.")
+            total_uncompressed += info.file_size
+            if total_uncompressed > MAX_ZIP_UNCOMPRESSED_BYTES:
+                raise ValueError("Arquivo Excel rejeitado: tamanho descomprimido excede o limite de segurança (100 MB).")
 
 def _extract_datetime(val) -> Tuple[Optional[date], Optional[time]]:
     """
@@ -71,6 +97,7 @@ def _load_dataframe(file_path: str) -> pd.DataFrame:
     ext = os.path.splitext(file_path)[1].lower()
 
     if ext in [".xlsx", ".xls"]:
+        _validar_zip_seguro(file_path)
         try:
             return pd.read_excel(file_path, dtype=str)
         except Exception:

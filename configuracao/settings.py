@@ -105,6 +105,10 @@ SESSION_COOKIE_AGE = 14400  # 4 horas de inatividade máxima
 SESSION_SAVE_EVERY_REQUEST = True
 SESSION_EXPIRE_AT_BROWSER_CLOSE = True
 
+# Limites seguros de upload na aplicação (20 MB)
+DATA_UPLOAD_MAX_MEMORY_SIZE = 20 * 1024 * 1024
+FILE_UPLOAD_MAX_MEMORY_SIZE = 20 * 1024 * 1024
+
 # Cache local para Rate Limiting de autenticação
 CACHES = {
     'default': {

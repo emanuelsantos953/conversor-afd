@@ -1,3 +1,4 @@
+import os
 import pandas as pd
 import csv
 import io
@@ -6,6 +7,7 @@ import time
 import unicodedata
 import logging
 import re
+import zipfile
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.contrib.auth import views as auth_views
 from django.core.cache import cache
@@ -26,6 +28,53 @@ from datetime import datetime, date, time as dt_time, timedelta
 import calendar
 
 logger = logging.getLogger(__name__)
+
+EXTENSOES_PONTO_PERMITIDAS = {'.txt', '.afd', '.xls', '.xlsx', '.csv'}
+EXTENSOES_PLANILHA_PERMITIDAS = {'.xls', '.xlsx', '.csv'}
+EXTENSOES_AFD_PERMITIDAS = {'.txt', '.afd'}
+MAX_UPLOAD_MB = 20
+
+def validar_arquivo_upload(arquivo, extensoes_permitidas, max_mb=MAX_UPLOAD_MB):
+    """
+    Valida allow-list de extensões, tamanho máximo e sanitiza o nome do arquivo enviado.
+    Retorna (ok, nome_seguro_ou_erro, ext).
+    """
+    if not arquivo:
+        return False, "Nenhum arquivo foi anexado.", ""
+
+    nome_seguro = os.path.basename(str(getattr(arquivo, 'name', '') or '')).strip()[:200]
+    ext = os.path.splitext(nome_seguro)[1].lower()
+    if ext not in extensoes_permitidas:
+        permitidas_fmt = ", ".join(sorted(extensoes_permitidas))
+        return False, f"Formato de arquivo não permitido ('{ext or 'sem extensão'}'). Envie apenas: {permitidas_fmt}.", ext
+
+    max_bytes = max_mb * 1024 * 1024
+    if getattr(arquivo, 'size', 0) > max_bytes:
+        return False, f"O arquivo excede o tamanho máximo permitido de {max_mb} MB.", ext
+
+    return True, nome_seguro, ext
+
+def aplicar_headers_no_store(response):
+    """Impede armazenamento em cache local de páginas que exibem dados pessoais de servidores."""
+    response['Cache-Control'] = 'no-cache, no-store, must-revalidate, max-age=0'
+    response['Pragma'] = 'no-cache'
+    return response
+
+def obter_resumo_ultimo_envio(request):
+    """
+    Recupera o resumo do último envio a partir do HistoricoEnvio usando apenas o envio_id salvo na sessão
+    (evitando armazenar grandes volumes de dados pessoais em django_session) e validando propriedade.
+    """
+    envio_id = request.session.get('ultimo_envio_id')
+    if envio_id:
+        lote = HistoricoEnvio.objects.filter(envio_id=envio_id).first()
+        if lote and (lote.usuario_id == request.user.id or eh_administrador(request.user)):
+            try:
+                return json.loads(lote.dados_resumo_json)
+            except Exception:
+                return None
+    # Fallback seguro para sessões antigas antes da migração para ultimo_envio_id
+    return request.session.get('ultimo_envio_ponto')
 
 # ==========================================
 # CONTROLE DE ACESSOS, RATE LIMITING E MENU PRINCIPAL
@@ -452,6 +501,10 @@ def processar_envio_batidas(request):
     if not arquivo:
         return JsonResponse({'sucesso': False, 'erro': 'Nenhum arquivo de batidas foi anexado.'}, status=400)
 
+    arquivo_ok, nome_ou_erro, suffix = validar_arquivo_upload(arquivo, EXTENSOES_PONTO_PERMITIDAS)
+    if not arquivo_ok:
+        return JsonResponse({'sucesso': False, 'erro': nome_ou_erro}, status=400)
+
     try:
         dt_ini_obj = datetime.strptime(data_inicio, '%Y-%m-%d').date()
         dt_fim_obj = datetime.strptime(data_fim, '%Y-%m-%d').date()
@@ -460,7 +513,6 @@ def processar_envio_batidas(request):
     except Exception:
         return JsonResponse({'sucesso': False, 'erro': 'Datas inválidas fornecidas.'}, status=400)
 
-    import os
     import tempfile
     import uuid
     import queue
@@ -470,13 +522,12 @@ def processar_envio_batidas(request):
     from .parsers import parse_ponto_file
     from .fiorilli_service import FiorilliService
 
-    suffix = os.path.splitext(arquivo.name)[1]
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         for chunk in arquivo.chunks():
             tmp.write(chunk)
         temp_path = tmp.name
 
-    nome_arquivo = arquivo.name
+    nome_arquivo = nome_ou_erro
     username_operador = request.user.username if request.user.is_authenticated else 'operador'
     entidade_cod = request.session.get('fiorilli_entidade', '001')
     user_obj = request.user if request.user.is_authenticated else None
@@ -958,9 +1009,6 @@ def processar_envio_batidas(request):
                 'folhas_funcionarios': folhas_funcionarios
             }
 
-            session_data['ultimo_envio_ponto'] = resumo_dados
-            session_data.save()
-
             try:
                 HistoricoEnvio.objects.create(
                     envio_id=envio_id,
@@ -981,6 +1029,11 @@ def processar_envio_batidas(request):
                 )
             except Exception as e:
                 logger.error(f"Erro ao salvar HistoricoEnvio: {e}")
+
+            # Armazena na sessão apenas o ID do lote (minimização de dados pessoais em django_session)
+            session_data['ultimo_envio_id'] = envio_id
+            session_data.pop('ultimo_envio_ponto', None)
+            session_data.save()
 
             q.put(json.dumps({
                 "tipo": "concluido",
@@ -1262,7 +1315,7 @@ def montar_folhas_comprovante(servidores_ids, dt_ini_input, dt_fim_input, novas_
 @login_required
 def comprovante_envio_pdf(request):
     """Renderiza a página formatada em layout oficial para impressão / salvar em PDF."""
-    resumo = request.session.get('ultimo_envio_ponto')
+    resumo = obter_resumo_ultimo_envio(request)
     if not resumo:
         messages.warning(request, "Nenhum envio recente localizado para gerar o comprovante.")
         return redirect('home')
@@ -1278,7 +1331,7 @@ def comprovante_envio_pdf(request):
     resumo['total_servidores'] = len(resumo.get('folhas_funcionarios', []))
     resumo['total_paginas'] = len(resumo.get('folhas_funcionarios', [])) + 1
 
-    return render(request, 'core/comprovante_pdf.html', {'resumo': resumo})
+    return aplicar_headers_no_store(render(request, 'core/comprovante_pdf.html', {'resumo': resumo}))
 
 @login_required
 def historico_lancamentos(request):
@@ -1314,7 +1367,7 @@ def historico_lancamentos(request):
     # Lista de todos os operadores que já fizeram lançamentos
     operadores = HistoricoEnvio.objects.values_list('username_responsavel', flat=True).distinct().order_by('username_responsavel')
 
-    return render(request, 'core/historico.html', {
+    return aplicar_headers_no_store(render(request, 'core/historico.html', {
         'lotes': lotes,
         'total_lotes': total_lotes,
         'total_transmitidas': total_transmitidas,
@@ -1322,7 +1375,7 @@ def historico_lancamentos(request):
         'operadores': operadores,
         'filtro_operador': filtro_operador,
         'busca': busca,
-    })
+    }))
 
 @login_required
 def reemitir_comprovante_pdf(request, envio_id):
@@ -1373,7 +1426,7 @@ def reemitir_comprovante_pdf(request, envio_id):
     resumo['total_servidores'] = len(resumo.get('folhas_funcionarios', []))
     resumo['total_paginas'] = len(resumo.get('folhas_funcionarios', [])) + 1
 
-    return render(request, 'core/comprovante_pdf.html', {'resumo': resumo})
+    return aplicar_headers_no_store(render(request, 'core/comprovante_pdf.html', {'resumo': resumo}))
 
 @login_required
 def baixar_afd_fiorilli(request):
@@ -1381,7 +1434,7 @@ def baixar_afd_fiorilli(request):
     Gera e faz o download direto do arquivo AFD formatado no padrão
     da Portaria 1510 / MTE (AFD Datado) ou Portaria 671 (AFD Moderno) para importação direta no SIP Fiorilli.
     """
-    resumo = request.session.get('ultimo_envio_ponto')
+    resumo = obter_resumo_ultimo_envio(request)
     if not resumo or not resumo.get('lista_batidas'):
         messages.warning(request, "Nenhum envio recente disponível para download do AFD.")
         return redirect('home')
@@ -1577,7 +1630,7 @@ def listar_funcionarios(request):
     # Carrega os primeiros 20 servidores para a tabela já abrir populada
     funcionarios_iniciais = Funcionario.objects.all().prefetch_related('grupos').order_by('nome_completo')[:20]
 
-    return render(request, 'core/listar.html', {
+    return aplicar_headers_no_store(render(request, 'core/listar.html', {
         'grupos': grupos_existentes,
         'total_funcionarios': total_funcionarios,
         'total_grupos': total_grupos,
@@ -1586,7 +1639,7 @@ def listar_funcionarios(request):
         'total_ignorados': total_ignorados,
         'funcionarios_iniciais': funcionarios_iniciais,
         'eh_master_admin': eh_emanuel_santos(request.user),
-    })
+    }))
 
 @login_required
 @require_POST
@@ -1737,8 +1790,12 @@ def importar_afd(request):
         arquivo = request.FILES.get('arquivo')
         grupo_nome = request.POST.get('grupo_ponto')
         conflito_grupo = request.POST.get('conflito_grupo', 'adicionar')
-        
+
         if arquivo:
+            ok_arq, erro_arq, _ = validar_arquivo_upload(arquivo, EXTENSOES_AFD_PERMITIDAS)
+            if not ok_arq:
+                messages.error(request, erro_arq)
+                return redirect('importar_afd')
             conteudo = arquivo.read().decode('utf-8', errors='ignore')
             linhas = conteudo.splitlines()
 
@@ -2016,6 +2073,10 @@ def importar_funcionarios(request):
         arquivo = request.FILES.get('arquivo')
         
         if arquivo:
+            ok_arq, erro_arq, _ = validar_arquivo_upload(arquivo, {'.csv', '.txt'})
+            if not ok_arq:
+                messages.error(request, erro_arq)
+                return redirect('importar_funcionarios')
             linhas = arquivo.read().decode('utf-8').splitlines()
             linhas_limpas = [linha.strip() for linha in linhas if linha.strip()]
             
@@ -2367,6 +2428,10 @@ def importar_planilha(request):
         conflito_grupo = request.POST.get('conflito_grupo', 'adicionar')
         
         if arquivo:
+            ok_arq, erro_arq, _ = validar_arquivo_upload(arquivo, EXTENSOES_PLANILHA_PERMITIDAS)
+            if not ok_arq:
+                messages.error(request, erro_arq)
+                return redirect('importar_planilha')
             try:
                 df = carregar_dataframe_planilha(arquivo)
             except Exception as e:
@@ -2648,6 +2713,9 @@ def verificar_conflitos_grupo(request):
         arquivo = request.FILES.get('arquivo')
         if not arquivo:
             return JsonResponse({'conflitos': []})
+        ok_arq, erro_arq, _ = validar_arquivo_upload(arquivo, EXTENSOES_PONTO_PERMITIDAS)
+        if not ok_arq:
+            return JsonResponse({'conflitos': [], 'erro': erro_arq}, status=400)
 
         ids_identificados = set()
         
@@ -2761,7 +2829,7 @@ def painel_standby(request):
 
     funcionarios = Funcionario.objects.all().order_by('nome_completo')
 
-    return render(request, 'core/standby.html', {
+    return aplicar_headers_no_store(render(request, 'core/standby.html', {
         'batidas': batidas_standby,
         'total_pendentes': total_pendentes,
         'total_resolvidos': total_resolvidos,
@@ -2769,7 +2837,7 @@ def painel_standby(request):
         'filtro_status': filtro_status,
         'busca': busca,
         'funcionarios': funcionarios
-    })
+    }))
 
 @login_required
 def vincular_enviar_standby(request):

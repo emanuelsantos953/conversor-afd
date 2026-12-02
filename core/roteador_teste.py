@@ -1,46 +1,45 @@
-import threading
+from asgiref.local import Local
 
-# Espaço na memória para guardar quem é o usuário da requisição atual
-_local_storage = threading.local()
+# Armazenamento isolado por contexto de requisição (compatível com ASGI/Uvicorn e threads)
+_local_storage = Local()
+
 
 class UsuarioMiddleware:
-    """ Espião que anota qual usuário está acessando a página agora """
+    """Anota o usuário da requisição atual com limpeza obrigatória no finally."""
     def __init__(self, get_response):
         self.get_response = get_response
 
     def __call__(self, request):
         _local_storage.user = getattr(request, 'user', None)
-        response = self.get_response(request)
-        return response
+        try:
+            return self.get_response(request)
+        finally:
+            _local_storage.user = None
 
 
 class RoteadorApresentacao:
-    """ Roteador que desvia os dados se o usuário for de teste """
-    
-    # Coloque aqui o login exato do usuário que você vai usar para testes
+    """Roteador que desvia os dados se o usuário for de teste."""
+
     USUARIO_TESTE = 'apresentacao'
 
     def db_for_read(self, model, **hints):
-        # 1º - Se não for uma tabela do app 'core' (ex: tabela de usuários/login), ignora.
         if model._meta.app_label != 'core':
             return None
-            
-        # 2º - Como é uma tabela do Core, agora sim vemos quem é o usuário
+
         usuario = getattr(_local_storage, 'user', None)
         if usuario and usuario.is_authenticated and getattr(usuario, 'username', '') == self.USUARIO_TESTE:
             return 'banco_teste'
-            
+
         return None
 
     def db_for_write(self, model, **hints):
-        # Mesma regra para a gravação
         if model._meta.app_label != 'core':
             return None
-            
+
         usuario = getattr(_local_storage, 'user', None)
         if usuario and usuario.is_authenticated and getattr(usuario, 'username', '') == self.USUARIO_TESTE:
             return 'banco_teste'
-            
+
         return None
 
     def allow_relation(self, obj1, obj2, **hints):
