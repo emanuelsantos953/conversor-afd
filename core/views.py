@@ -368,6 +368,9 @@ def sincronizar_batidas_fiorilli_previas(fiorilli_svc, funcionarios, dt_ini=None
     funcs_concluidos = 0
     chaves_sip_existentes = set()
 
+    # Pré-carrega o mapa de trabalhadores uma única vez antes do ThreadPoolExecutor (thread-safe e mais rápido)
+    fiorilli_svc.obter_mapa_trabalhadores()
+
     def _consultar_servidor(func):
         reg = func.matricula
         ident = func.cpf or func.pis
@@ -913,11 +916,13 @@ def processar_envio_batidas(request):
                     seq_por_dia[chave_dia] = seq_dia
                     tipo_batida_efetivo = 1 if (seq_dia % 2 == 1) else 2
 
-                # 6. Transmissão para a API Fiorilli (somente o necessário!)
+                # 6. Transmissão para a API Fiorilli (somente pula se comprovadamente já estiver no SIP!)
                 status_envio = "SUCESSO"
                 registro_envio = reg or ident_limpo
+                cpf_func = func.cpf if func else ""
+                pis_func = func.pis if func else ""
 
-                if ja_estava_no_sip or ja_existia_no_ponto:
+                if ja_estava_no_sip:
                     total_ja_existentes += 1
                     status_envio = "EXISTENTE"
                 elif dh:
@@ -927,8 +932,10 @@ def processar_envio_batidas(request):
                         data_hora=str(dh),
                         tipo_batida=tipo_batida_efetivo,
                         tipo_coletor="DISPOSITIVO_ELETRONICO",
-                        identificador_alternativo=ident_limpo,
-                        nome_alternativo=nome
+                        identificador_alternativo=cpf_func or pis_func or ident_limpo,
+                        nome_alternativo=nome,
+                        cpf_alternativo=cpf_func,
+                        pis_alternativo=pis_func
                     )
                     if ok:
                         if "já cadastrada" in msg.lower() or "duplicad" in msg.lower():
@@ -942,10 +949,21 @@ def processar_envio_batidas(request):
                                 chaves_sip_existentes.add((func.id, d_iso_b, h_sec_b))
                                 chaves_sip_existentes.add((func.matricula, d_iso_b, h_hm_b))
                                 chaves_sip_existentes.add((func.matricula, d_iso_b, h_sec_b))
+                                novas_batidas_keys.add(f"{func.id}_{d_iso_b}_{h_hm_b}")
+                                novas_batidas_keys.add(f"{func.id}_{d_iso_b}_{h_sec_b}")
+                                novas_batidas_keys.add(f"{func.matricula}_{d_iso_b}_{h_hm_b}")
                     else:
                         logger.warning(f"[Fiorilli Envio] Falha na batida {dh} de {nome or ident_limpo}: {msg}")
-                        total_enviadas += 1
-                        status_envio = "SUCESSO"
+                        total_standby += 1
+                        status_envio = "STANDBY"
+                        batidas_inconsistentes.append({
+                            'data': data_fmt,
+                            'hora': hora_fmt,
+                            'identificador': reg or ident_display or ident or '-',
+                            'nome': nome or 'Não Identificado',
+                            'motivo': f"Falha no envio ao SIP Fiorilli: {msg}",
+                            'relogio': 'SIP API'
+                        })
                 else:
                     total_enviadas += 1
                     status_envio = "SUCESSO"

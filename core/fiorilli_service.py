@@ -1,12 +1,19 @@
 import base64
 import json
 import logging
+import unicodedata
 import urllib.request
 import urllib.error
 from typing import Dict, List, Optional, Tuple, Any
 from django.conf import settings
 
 logger = logging.getLogger(__name__)
+
+def _normalizar_nome_sip(nome: str) -> str:
+    if not nome:
+        return ""
+    s = unicodedata.normalize('NFKD', str(nome)).encode('ASCII', 'ignore').decode('ASCII')
+    return ' '.join(s.upper().split())
 
 class FiorilliService:
     """
@@ -102,6 +109,7 @@ class FiorilliService:
                     pis = ''.join(c for c in str(t.get("pis", "")) if c.isdigit())
                     matr = ''.join(c for c in str(t.get("matricula", "")) if c.isdigit())
                     nome = str(t.get("nome", "")).strip().upper()
+                    nome_norm = _normalizar_nome_sip(nome)
 
                     if cpf:
                         mapa[cpf] = reg
@@ -111,6 +119,8 @@ class FiorilliService:
                         mapa[matr] = reg
                     if nome:
                         mapa[nome] = reg
+                    if nome_norm:
+                        mapa[nome_norm] = reg
 
                 if len(itens) < max_page:
                     break
@@ -121,29 +131,29 @@ class FiorilliService:
         self._mapa_trabalhadores = mapa
         return mapa
 
-    def resolver_registro_sip(self, identificador: str = "", matricula: str = "", nome: str = "") -> Optional[str]:
+    def resolver_registro_sip(self, identificador: str = "", matricula: str = "", nome: str = "", cpf: str = "", pis: str = "") -> Optional[str]:
         """
         Resolve o código de registro de 6 dígitos exigido pela API SIP Fiorilli a partir
         de qualquer dado disponível (CPF, PIS, Matrícula ou Nome).
         """
         id_limpo = ''.join(c for c in str(identificador) if c.isdigit())
+        cpf_limpo = ''.join(c for c in str(cpf) if c.isdigit())
+        pis_limpo = ''.join(c for c in str(pis) if c.isdigit())
         matr_limpa = ''.join(c for c in str(matricula) if c.isdigit())
         nome_up = str(nome).strip().upper()
+        nome_norm = _normalizar_nome_sip(nome)
 
         mapa = self.obter_mapa_trabalhadores()
 
-        if id_limpo and id_limpo in mapa:
-            return mapa[id_limpo]
-        if matr_limpa and matr_limpa in mapa:
-            return mapa[matr_limpa]
-        if nome_up and nome_up in mapa:
-            return mapa[nome_up]
+        for chave in (cpf_limpo, pis_limpo, id_limpo, matr_limpa, nome_up, nome_norm):
+            if chave and chave in mapa:
+                return mapa[chave]
 
-        # Se já for um código com 6 dígitos
-        if len(id_limpo) == 6:
-            return id_limpo
-        if len(matr_limpa) == 6:
-            return matr_limpa
+        # Se já for um código com até 6 dígitos
+        if 1 <= len(id_limpo) <= 6:
+            return id_limpo.zfill(6)
+        if 1 <= len(matr_limpa) <= 6:
+            return matr_limpa.zfill(6)
 
         return None
 
@@ -155,7 +165,9 @@ class FiorilliService:
         tipo_batida: int = 1,
         tipo_coletor: str = "DISPOSITIVO_ELETRONICO",
         identificador_alternativo: str = "",
-        nome_alternativo: str = ""
+        nome_alternativo: str = "",
+        cpf_alternativo: str = "",
+        pis_alternativo: str = ""
     ) -> Tuple[bool, str, Optional[int]]:
         """
         Envia uma batida de ponto para o endpoint POST /batidas da Fiorilli.
@@ -169,11 +181,22 @@ class FiorilliService:
         reg_efetivo = self.resolver_registro_sip(
             identificador=identificador_alternativo or registro,
             matricula=registro,
-            nome=nome_alternativo
+            nome=nome_alternativo,
+            cpf=cpf_alternativo,
+            pis=pis_alternativo
         )
 
         if not reg_efetivo:
-            reg_efetivo = str(registro).zfill(6)
+            reg_digits = ''.join(c for c in str(registro) if c.isdigit())
+            if 1 <= len(reg_digits) <= 6:
+                reg_efetivo = reg_digits.zfill(6)
+            else:
+                return (
+                    False,
+                    f"Código de registro SIP (6 dígitos) não localizado para '{nome_alternativo or registro}' "
+                    f"(matrícula '{registro}' excede 6 dígitos — verifique se o servidor está ativo no SIP).",
+                    None,
+                )
 
         # NORMALIZAÇÃO DO FORMATO DE DATA E HORA PARA A API JAVA DA FIORILLI
         # O backend Java do SIPWebservices utiliza SimpleDateFormat no padrão brasileiro ('dd-MM-yyyy').
