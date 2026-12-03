@@ -729,8 +729,11 @@ def processar_envio_batidas(request):
                         pass
 
                 # 1. Verifica se o identificador foi marcado para ser ignorado para sempre
-                if (ident_limpo and (CpfIgnorado.objects.filter(cpf=ident_limpo).exists() or PisIgnorado.objects.filter(pis=ident_limpo).exists())) or \
-                   (reg_limpo and MatriculaIgnorada.objects.filter(matricula=reg_limpo).exists()):
+                if (ident_limpo and (
+                        CpfIgnorado.objects.filter(cpf=ident_limpo).exists() or
+                        PisIgnorado.objects.filter(pis=ident_limpo).exists() or
+                        MatriculaIgnorada.objects.filter(matricula=ident_limpo).exists()
+                    )) or (reg_limpo and MatriculaIgnorada.objects.filter(matricula=reg_limpo).exists()):
                     total_ignorados += 1
                     pct = round((idx / total_processadas) * 100, 1)
                     q.put(json.dumps({
@@ -954,6 +957,21 @@ def processar_envio_batidas(request):
                                 novas_batidas_keys.add(f"{func.matricula}_{d_iso_b}_{h_hm_b}")
                     else:
                         logger.warning(f"[Fiorilli Envio] Falha na batida {dh} de {nome or ident_limpo}: {msg}")
+                        motivo_sip = f"Falha no envio ao SIP Fiorilli: {msg}"
+                        if dt_obj:
+                            BatidaStandby.objects.get_or_create(
+                                identificador_valor=str(reg or ident_limpo or ident or "DESCONHECIDO")[:50],
+                                data_hora=dt_obj,
+                                defaults={
+                                    'tipo_identificador': tipo_id,
+                                    'nome_original': nome[:255],
+                                    'motivo_inconsistencia': motivo_sip[:255],
+                                    'data_referencia': dt_obj.date(),
+                                    'numero_serie_relogio': 'SIP API',
+                                    'origem_arquivo': nome_arquivo[:255],
+                                    'status': 'PENDENTE'
+                                }
+                            )
                         total_standby += 1
                         status_envio = "STANDBY"
                         batidas_inconsistentes.append({
@@ -961,7 +979,7 @@ def processar_envio_batidas(request):
                             'hora': hora_fmt,
                             'identificador': reg or ident_display or ident or '-',
                             'nome': nome or 'Não Identificado',
-                            'motivo': f"Falha no envio ao SIP Fiorilli: {msg}",
+                            'motivo': motivo_sip,
                             'relogio': 'SIP API'
                         })
                 else:
